@@ -23,6 +23,13 @@ type Manager interface {
 	Run(context.Context) error
 }
 
+// ErrCustomSchedulerInExternalMode is returned by Run when a Scenario asks for a
+// Scheduler of its own (definition.CustomSchedulerSpec) in external execution mode, where
+// there is nowhere to run it. It is a named error so that a caller — and this package's
+// own test — can tell this refusal apart from the other ways external mode's own setup
+// fails.
+var ErrCustomSchedulerInExternalMode = errors.New("a CustomSchedulerSpec cannot run in external execution mode")
+
 func NewManager(
 	ctx context.Context,
 	s definition.Scenario,
@@ -77,7 +84,7 @@ func (m *manager) Run(ctx context.Context) (err error) {
 		// running it anyway would silently ignore the Scheduler the caller asked for,
 		// reporting the real kube-scheduler's placements as a success.
 		if _, ok := m.schedulerSpec.(definition.CustomSchedulerSpec); ok {
-			return fmt.Errorf("scenario.Run: a CustomSchedulerSpec cannot run in external execution mode")
+			return fmt.Errorf("scenario.Run: %w", ErrCustomSchedulerInExternalMode)
 		}
 		if err := cluster.InitClusterExternalMode(ctx, m.resourceManager); err != nil {
 			return err
