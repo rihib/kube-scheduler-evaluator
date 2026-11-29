@@ -71,6 +71,11 @@ type RunInfo struct {
 	ScenarioID   string
 	Iteration    int
 	Identity     definition.RunIdentity
+	// SchedulerKind names which scheduler ran this run ("kube-scheduler" or "custom",
+	// units/U04.md). The caller derives it from the Scenario's SchedulerSpec, not from
+	// RunIdentity (decisions.md: "RunIdentity は変えない"), so it cannot disagree with
+	// which scheduler actually ran.
+	SchedulerKind string
 }
 
 type header struct {
@@ -97,6 +102,7 @@ type executionInfo struct {
 }
 
 type schedulerInfo struct {
+	Kind    string `json:"kind"`
 	Profile string `json:"profile"`
 }
 
@@ -241,6 +247,7 @@ func (m *manager) BeginRun(ctx context.Context, info RunInfo) error {
 			Hardware:        hw,
 		},
 		Scheduler: schedulerInfo{
+			Kind:    info.SchedulerKind,
 			Profile: info.Identity.SchedulerProfile,
 		},
 	}

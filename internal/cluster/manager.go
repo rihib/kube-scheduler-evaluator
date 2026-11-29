@@ -129,16 +129,32 @@ type manager struct {
 	runCancel        context.CancelFunc
 	informerFactory  informers.SharedInformerFactory
 	podManager       pod.PodManager
-	scheduler        *scheduler.Scheduler // internal mode only
+	scheduler        *scheduler.Scheduler // internal mode, KubeSchedulerSpec only
 	schedulerWg      sync.WaitGroup
-	eventBroadcaster events.EventBroadcasterAdapter // internal mode only
-	handlerTracker   *handlerTracker                // internal mode only
+	eventBroadcaster events.EventBroadcasterAdapter // internal mode, KubeSchedulerSpec only
+	handlerTracker   *handlerTracker                // internal mode, KubeSchedulerSpec only
+	customScheduler  definition.Scheduler           // internal mode, CustomSchedulerSpec only (units/U04.md)
+}
+
+// schedulerKindOf names which scheduler spec runs a run (units/U04.md: written to the
+// record's header as scheduler.kind). It is derived from the spec, not supplied by the
+// caller, so it cannot disagree with which scheduler InitCluster actually starts
+// (decisions.md "どちらで動かしたかは、evaluator が...記録の先頭に書く").
+func schedulerKindOf(spec definition.SchedulerSpec) (string, error) {
+	switch spec.(type) {
+	case definition.KubeSchedulerSpec:
+		return "kube-scheduler", nil
+	case definition.CustomSchedulerSpec:
+		return "custom", nil
+	default:
+		return "", fmt.Errorf("cluster.schedulerKindOf: unknown scheduler spec %T", spec)
+	}
 }
 
 // To prevent managerExternalMode from accessing the InitCluster method, InitCluster is not defined as a method of manager.
 func InitCluster(
 	ctx context.Context, mng Manager,
-	schedulerRegistry runtime.Registry, schedulerOpts []scheduler.Option,
+	schedulerSpec definition.SchedulerSpec,
 	runIdentity definition.RunIdentity,
 ) error {
 	slog.DebugContext(ctx, "initializing cluster")
@@ -147,11 +163,16 @@ func InitCluster(
 	if !ok {
 		return fmt.Errorf("cluster.InitCluster: manager is not of type manager")
 	}
+	kind, err := schedulerKindOf(schedulerSpec)
+	if err != nil {
+		return fmt.Errorf("cluster.InitCluster: %w", err)
+	}
 	if err := m.recordManager.BeginRun(ctx, record.RunInfo{
-		EvaluationID: m.consts.EvaluationID(),
-		ScenarioID:   m.metricManager.ScenarioID(),
-		Iteration:    m.metricManager.Iteration(),
-		Identity:     runIdentity,
+		EvaluationID:  m.consts.EvaluationID(),
+		ScenarioID:    m.metricManager.ScenarioID(),
+		Iteration:     m.metricManager.Iteration(),
+		Identity:      runIdentity,
+		SchedulerKind: kind,
 	}); err != nil {
 		return fmt.Errorf("cluster.InitCluster: %w", err)
 	}
@@ -161,8 +182,19 @@ func InitCluster(
 	if err := initInformers(runCtx, m); err != nil {
 		return err
 	}
-	if err := m.initScheduler(runCtx, schedulerRegistry, schedulerOpts); err != nil {
-		return err
+	switch spec := schedulerSpec.(type) {
+	case definition.KubeSchedulerSpec:
+		if err := m.initScheduler(runCtx, spec.Registry, spec.Options); err != nil {
+			return err
+		}
+	case definition.CustomSchedulerSpec:
+		s, err := spec.New()
+		if err != nil {
+			return fmt.Errorf("cluster.InitCluster: failed to create the custom scheduler: %w", err)
+		}
+		m.customScheduler = s
+	default:
+		return fmt.Errorf("cluster.InitCluster: unknown scheduler spec %T", schedulerSpec)
 	}
 	slog.DebugContext(ctx, "cluster initialized successfully")
 	return nil
@@ -237,6 +269,7 @@ func (m *manager) stopRun() {
 	m.scheduler = nil
 	m.eventBroadcaster = nil
 	m.handlerTracker = nil
+	m.customScheduler = nil
 }
 
 // initInformers is defined as a function rather than a method of manager
@@ -344,6 +377,9 @@ func (m *manager) WaitForScheduler(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, consts.DefaultTimeout)
 	defer cancel()
+	if m.customScheduler != nil {
+		return m.runCustomSchedulerAndSettle(ctx)
+	}
 	interval := schedulerPollMinInterval
 	for {
 		state, err := m.schedulerStateOf(ctx)

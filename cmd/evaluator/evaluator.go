@@ -238,14 +238,26 @@ func WithMetricStores(stores ...definition.MetricStore) []definition.MetricStore
 	return stores
 }
 
-// WithScenario creates a Scenario instance. identity identifies this scenario's runs
-// in the transition record (research.md section 11.5); the evaluator cannot derive it
-// itself (units/U01.md).
+// WithScenario creates a Scenario instance that runs with kube-scheduler. identity
+// identifies this scenario's runs in the transition record (research.md section 11.5);
+// the evaluator cannot derive it itself (units/U01.md).
 func WithScenario(
 	name string, iteration int, generator generatorFn,
 	registry runtime.Registry, identity definition.RunIdentity, opts ...scheduler.Option,
 ) definition.Scenario {
 	return definition.NewScenario(name, iteration, generator, registry, identity, opts...)
+}
+
+// WithCustomSchedulerScenario creates a Scenario that runs with a Scheduler other than
+// kube-scheduler (units/U04.md), instead of a registry and kube-scheduler options.
+// newScheduler is called once at the start of each run (each iteration), so a
+// Scheduler's own state never carries over from the previous run. identity identifies
+// this scenario's runs in the transition record, the same as WithScenario.
+func WithCustomSchedulerScenario(
+	name string, iteration int, generator generatorFn,
+	newScheduler func() (definition.Scheduler, error), identity definition.RunIdentity,
+) definition.Scenario {
+	return definition.NewCustomSchedulerScenario(name, iteration, generator, newScheduler, identity)
 }
 
 type generatorFn func(chan<- definition.Event)

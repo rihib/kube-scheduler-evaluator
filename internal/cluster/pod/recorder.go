@@ -13,6 +13,7 @@ import (
 	metricpoint "github.com/pfnet/kube-scheduler-evaluator/internal/metric/point"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/record"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
+	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	resourcehelper "k8s.io/component-helpers/resource"
@@ -38,9 +39,11 @@ type Recorder struct {
 	runCtx           context.Context // carries the log attributes of the current run
 	creationOrder    map[string]uint64
 	nextOrder        uint64
-	tasksCreated     map[string]struct{} // taskID (owner UID) of tasks that already have a recorded instance
-	completionMarked map[string]struct{} // pod keys whose next deletion is a "complete", not a "delete"
-	bindErr          error               // the first error PodScheduled held computing a bound Pod's allocation, if any
+	tasksCreated     map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
+	completionMarked map[string]struct{}       // pod keys whose next deletion is a "complete", not a "delete"
+	bindErr          error                     // the first error PodScheduled held computing a bound Pod's allocation, if any
+	submittedAt      map[string]time.Time      // pod key -> virtual time of PodCreated (units/U04.md ClusterState.PendingPod)
+	completedPods    []definition.CompletedPod // this run's completions so far, in completion order (units/U04.md ClusterState.Completed)
 }
 
 func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager record.Manager) *Recorder {
@@ -53,6 +56,7 @@ func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager re
 		creationOrder:    make(map[string]uint64),
 		tasksCreated:     make(map[string]struct{}),
 		completionMarked: make(map[string]struct{}),
+		submittedAt:      make(map[string]time.Time),
 	}
 }
 
@@ -91,6 +95,7 @@ func (r *Recorder) PodCreated(pod *corev1.Pod) {
 	r.mu.Lock()
 	r.creationOrder[key] = r.nextOrder
 	r.nextOrder++
+	r.submittedAt[key] = clock.VirtualTime()
 	r.mu.Unlock()
 	recordPodVirtualTime(
 		r.logContext(), metricpoint.VirtualCreatedAt, pod,
@@ -258,21 +263,27 @@ func allocatedResourceOf(pod *corev1.Pod) (map[string]string, error) {
 func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	ctx := r.logContext()
 	key := util.ResourceKeyOf(pod)
+	// Read scheduledAt before deleting it from the map: a real completion needs it below
+	// as the CompletedPod's StartedAt (units/U04.md ClusterState.Completed).
+	scheduledAt, hadScheduledAt := r.scheduledAtMap.get(key)
 	if exist := r.scheduledAtMap.delete(key); !exist {
 		slog.WarnContext(ctx, "pod.Recorder.PodDeleted: pod not found in scheduledAtMap", "pod", key)
 	}
 	r.mu.Lock()
 	delete(r.creationOrder, key.String())
+	delete(r.submittedAt, key.String())
 	r.mu.Unlock()
+	virtualDeletedAt := clock.VirtualTime()
 	recordPodVirtualTime(
 		ctx, metricpoint.VirtualDeletedAt, pod,
-		clock.VirtualTime(), time.Now(), r.consts, r.metricManager,
+		virtualDeletedAt, time.Now(), r.consts, r.metricManager,
 	)
 	if r.recordManager != nil {
 		if ownerRef := metav1.GetControllerOf(pod); ownerRef != nil {
 			taskID, instanceID := string(ownerRef.UID), string(pod.UID)
 			if r.consumeCompletionMark(key) {
 				r.recordManager.Complete(taskID, instanceID)
+				r.recordCompletion(pod, scheduledAt, hadScheduledAt, virtualDeletedAt, ctx)
 			} else {
 				r.recordManager.Delete(taskID, instanceID)
 			}
@@ -280,8 +291,48 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	}
 }
 
-// creationOrderOf returns the position of the Pod among the Pods created through the fake API server.
-func (r *Recorder) creationOrderOf(pod *corev1.Pod) (uint64, bool) {
+// recordCompletion appends pod to this run's completed Pods (units/U04.md
+// ClusterState.Completed), skipping it (with a log) if its allocation cannot be read: a
+// run with an unparsable GPU annotation already fails at StopCluster through
+// Recorder.Err, so the dropped entry here never reaches a Scheduler as if it were a
+// genuine completion.
+func (r *Recorder) recordCompletion(pod *corev1.Pod, startedAt time.Time, hadStartedAt bool, finishedAt time.Time, ctx context.Context) {
+	if !hadStartedAt {
+		slog.WarnContext(ctx, "pod.Recorder.recordCompletion: pod had no scheduledAt, skipping ClusterState.Completed entry", "pod", util.ResourceKeyOf(pod))
+		return
+	}
+	cp, err := completedPodOf(pod, startedAt, finishedAt)
+	if err != nil {
+		slog.ErrorContext(ctx, "pod.Recorder.recordCompletion: failed to compute the completed pod's request, skipping ClusterState.Completed entry", "pod", util.ResourceKeyOf(pod), "error", err)
+		return
+	}
+	r.mu.Lock()
+	r.completedPods = append(r.completedPods, cp)
+	r.mu.Unlock()
+}
+
+// CompletedPods returns this run's completions so far, in completion order
+// (units/U04.md ClusterState.Completed). The caller must not mutate the returned slice.
+func (r *Recorder) CompletedPods() []definition.CompletedPod {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]definition.CompletedPod, len(r.completedPods))
+	copy(out, r.completedPods)
+	return out
+}
+
+// SubmittedAtOf returns the virtual time a still-pending Pod was created
+// (units/U04.md ClusterState.PendingPod.SubmittedAt).
+func (r *Recorder) SubmittedAtOf(key *util.ResourceKey) (time.Time, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.submittedAt[key.String()]
+	return t, ok
+}
+
+// CreationOrderOf returns the position of the Pod among the Pods created through the
+// fake API server.
+func (r *Recorder) CreationOrderOf(pod *corev1.Pod) (uint64, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	order, ok := r.creationOrder[util.ResourceKeyOf(pod).String()]

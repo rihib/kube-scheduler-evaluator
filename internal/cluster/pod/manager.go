@@ -32,6 +32,10 @@ type PodManager interface {
 	PodHasDeletedOwner(*util.ResourceKey) bool
 	LengthOfPodsWithDeletedOwner() int
 	IsAnyScheduledAtRemaining(ctx context.Context) bool
+	// IndexedPods returns every Pod currently in the informer cache (units/U04.md: used
+	// to tell whether the cache has caught up with the fake API server, once the custom
+	// scheduler port has applied its decisions).
+	IndexedPods() ([]*corev1.Pod, error)
 }
 
 func NewPodManager(
@@ -207,6 +211,14 @@ func (pm *podManager) ListPodsByPhase(phase corev1.PodPhase) ([]*corev1.Pod, err
 	return pods, nil
 }
 
+func (pm *podManager) IndexedPods() ([]*corev1.Pod, error) {
+	pods, err := castToPods(pm.podIndexer.List())
+	if err != nil {
+		return nil, fmt.Errorf("pod.IndexedPods: %w", err)
+	}
+	return pods, nil
+}
+
 func castToPods(objs []any) ([]*corev1.Pod, error) {
 	pods := make([]*corev1.Pod, 0, len(objs))
 	for _, obj := range objs {
@@ -307,7 +319,7 @@ func (pm *podManager) creationOrderOf(pod *corev1.Pod) (uint64, bool) {
 	if pm.recorder == nil {
 		return 0, false
 	}
-	return pm.recorder.creationOrderOf(pod)
+	return pm.recorder.CreationOrderOf(pod)
 }
 
 func (p *DeletionCandidate) Pod() *corev1.Pod {

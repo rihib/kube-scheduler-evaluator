@@ -17,8 +17,6 @@ import (
 	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/kubernetes/pkg/scheduler"
-	"k8s.io/kubernetes/pkg/scheduler/framework/runtime"
 )
 
 type Manager interface {
@@ -37,8 +35,7 @@ func NewManager(
 		metricManager:       metricManager,
 		nextEventDefinition: s.NextEvent,
 		resourceManager:     resourceManager,
-		schedulerRegistry:   s.SchedulerRegistry(),
-		schedulerOptions:    s.SchedulerOptions(),
+		schedulerSpec:       s.SchedulerSpec(),
 		runIdentity:         s.RunIdentity(),
 	}
 }
@@ -52,8 +49,7 @@ type manager struct {
 	nextDefinitionID    int
 	userDefinedEvent    event.Event
 	nextRelativeTime    time.Duration
-	schedulerRegistry   runtime.Registry
-	schedulerOptions    []scheduler.Option
+	schedulerSpec       definition.SchedulerSpec
 	runIdentity         definition.RunIdentity
 }
 
@@ -71,7 +67,7 @@ func (m *manager) Run(ctx context.Context) (err error) {
 		err = errors.Join(err, cluster.StopCluster(ctx, m.resourceManager))
 	}()
 	if !m.consts.IsExternalMode() {
-		if err := cluster.InitCluster(ctx, m.resourceManager, m.schedulerRegistry, m.schedulerOptions, m.runIdentity); err != nil {
+		if err := cluster.InitCluster(ctx, m.resourceManager, m.schedulerSpec, m.runIdentity); err != nil {
 			return err
 		}
 	} else {
