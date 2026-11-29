@@ -23,13 +23,6 @@ type Manager interface {
 	Run(context.Context) error
 }
 
-// ErrCustomSchedulerInExternalMode is returned by Run when a Scenario asks for a
-// Scheduler of its own (definition.CustomSchedulerSpec) in external execution mode, where
-// there is nowhere to run it. It is a named error so that a caller — and this package's
-// own test — can tell this refusal apart from the other ways external mode's own setup
-// fails.
-var ErrCustomSchedulerInExternalMode = errors.New("a CustomSchedulerSpec cannot run in external execution mode")
-
 func NewManager(
 	ctx context.Context,
 	s definition.Scenario,
@@ -78,14 +71,10 @@ func (m *manager) Run(ctx context.Context) (err error) {
 			return err
 		}
 	} else {
-		// A CustomSchedulerSpec is internal execution mode only (units/U04.md "外部実
-		// 行モードは、この口の対象にしない"): InitClusterExternalMode has nowhere to
-		// run it (external mode's real cluster runs its own real kube-scheduler), so
-		// running it anyway would silently ignore the Scheduler the caller asked for,
-		// reporting the real kube-scheduler's placements as a success.
-		if _, ok := m.schedulerSpec.(definition.CustomSchedulerSpec); ok {
-			return fmt.Errorf("scenario.Run: %w", ErrCustomSchedulerInExternalMode)
-		}
+		// A Scenario with a CustomSchedulerSpec never reaches here: external execution
+		// mode has nowhere to run a Scheduler of its own (units/U04.md "外部実行モード
+		// は、この口の対象にしない"), so evaluator.New refuses that combination at
+		// construction (ErrCustomSchedulerInExternalMode).
 		if err := cluster.InitClusterExternalMode(ctx, m.resourceManager); err != nil {
 			return err
 		}

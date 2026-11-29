@@ -770,6 +770,28 @@ func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 	}
 }
 
+// TestNew_RefusesACustomSchedulerInExternalMode covers units/U04.md "外部実行モードは、
+// この口の対象にしない": external mode's real cluster runs its own real kube-scheduler, so
+// a scenario asking for a Scheduler of its own must be refused rather than run as if the
+// real kube-scheduler's placements were that Scheduler's result. Like
+// TestNew_RequiresAPlaceToWriteTheRecordInInternalMode, the refusal belongs at
+// construction: the managers New builds connect to external mode's real etcd on the way
+// up, so a later refusal would demand a reachable cluster first.
+func TestNew_RefusesACustomSchedulerInExternalMode(t *testing.T) {
+	// External mode's own config is only validated as strings (consts.NewConstsExternalMode
+	// parses them, touching neither the file nor the cluster), so these stand-in values
+	// carry the config as far as this refusal.
+	cfg := WithConfig(testUserID, "/nonexistent/kubeconfig", "/registry", "http://127.0.0.1:2379", true, slog.LevelError)
+	eval, err := New(
+		cfg,
+		WithMetricStores(),
+		WithCustomSchedulerScenario("test", 1, func(chan<- definition.Event) {}, newFirstFitScheduler, testIdentity()),
+	)
+	if !errors.Is(err, ErrCustomSchedulerInExternalMode) {
+		t.Errorf("evaluator.New returned (%v, %v), want an error matching ErrCustomSchedulerInExternalMode", eval, err)
+	}
+}
+
 // TestRun_RecordsThePodsPriorityAndNodeSelector covers the rest of the task's immutable
 // state (units/U01.md): the Pod's priority, and its node selector as the task's
 // placement_constraint (research.md section 10.2).

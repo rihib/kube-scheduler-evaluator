@@ -2,6 +2,7 @@ package evaluator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -23,6 +24,14 @@ import (
 type Evaluator interface {
 	Run(context.Context) int // Run starts the evaluator and runs the evaluation process.
 }
+
+// ErrCustomSchedulerInExternalMode is returned by New when a Scenario asks to be run with
+// a Scheduler of its own (definition.CustomSchedulerSpec) in external execution mode.
+// External mode's real cluster runs its own real kube-scheduler and has nowhere to run
+// another one (units/U04.md "外部実行モードは、この口の対象にしない"), so running the
+// scenario anyway would silently ignore the Scheduler the caller asked for and report the
+// real kube-scheduler's placements as that Scheduler's result.
+var ErrCustomSchedulerInExternalMode = errors.New("a CustomSchedulerSpec cannot run in external execution mode")
 
 // New creates a new Evaluator instance.
 func New(
@@ -49,6 +58,17 @@ func New(
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Refuse the combination here, before anything is built: the managers below connect
+	// to external mode's real etcd as they are constructed, so a refusal any later would
+	// demand a reachable cluster before telling the caller its scenario can never run
+	// there.
+	if config.externalMode {
+		for _, s := range scenarios {
+			if _, ok := s.SchedulerSpec().(definition.CustomSchedulerSpec); ok {
+				return nil, fmt.Errorf("evaluator.New: %w", ErrCustomSchedulerInExternalMode)
+			}
+		}
 	}
 	metricManager, err := metric.NewManager(c)
 	if err != nil {
