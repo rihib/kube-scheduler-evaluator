@@ -39,6 +39,43 @@ func TestNode_Place_FitsWithinCPUAndMemory(t *testing.T) {
 	}
 }
 
+// TestNode_Place_FitsExactlyAtCapacity covers the boundary case opposite
+// TestNode_Place_RejectsCases' "insufficient CPU"/"insufficient memory": a request for
+// exactly as much CPU and memory as the node has free must succeed (a ">" where "n.Free
+// is now 0" is required would instead fail this), leaving Free at exactly 0 for both.
+func TestNode_Place_FitsExactlyAtCapacity(t *testing.T) {
+	n := node4CPU8GiOneGPU()
+	n.GPUs = nil
+	n.Capacity.GPUMilli, n.Free.GPUMilli = 0, 0
+	got, err := n.Place(Request{MilliCPU: n.Free.MilliCPU, MemoryBytes: n.Free.MemoryBytes}, nil)
+	if err != nil {
+		t.Fatalf("Place: unexpected error %v", err)
+	}
+	if got.Free.MilliCPU != 0 {
+		t.Errorf("Free.MilliCPU = %d, want 0", got.Free.MilliCPU)
+	}
+	if got.Free.MemoryBytes != 0 {
+		t.Errorf("Free.MemoryBytes = %d, want 0", got.Free.MemoryBytes)
+	}
+}
+
+// TestNode_Place_FitsWithExactlyOneFreePodSlot covers the boundary case opposite
+// TestNode_Place_RejectsCases' "no free pod slots": a node with exactly one free pod
+// slot (FreePods == 1) must still accept one more Pod, leaving FreePods at 0.
+func TestNode_Place_FitsWithExactlyOneFreePodSlot(t *testing.T) {
+	n := node4CPU8GiOneGPU()
+	n.GPUs = nil
+	n.Capacity.GPUMilli, n.Free.GPUMilli = 0, 0
+	n.FreePods = 1
+	got, err := n.Place(Request{MilliCPU: 1, MemoryBytes: 1}, nil)
+	if err != nil {
+		t.Fatalf("Place: unexpected error %v", err)
+	}
+	if got.FreePods != 0 {
+		t.Errorf("FreePods = %d, want 0", got.FreePods)
+	}
+}
+
 // TestNode_Place_DoesNotMutateReceiver covers Place being a pure function
 // (units/U04.md): calling it must not change n itself.
 func TestNode_Place_DoesNotMutateReceiver(t *testing.T) {

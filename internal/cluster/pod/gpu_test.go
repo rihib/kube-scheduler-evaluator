@@ -156,3 +156,72 @@ func TestGPUAllocatedResourceOf(t *testing.T) {
 	}
 	runAnnotationMapCases(t, "gpuAllocatedResourceOf", gpuAllocatedResourceOf, tests)
 }
+
+// TestRequestedGPUOf covers RequestedGPUOf's boundary cases (milli exactly 1000, one
+// milli over that boundary) and its error branches (CountAnnotationKey with no
+// MilliAnnotationKey, an explicit count of 0).
+func TestRequestedGPUOf(t *testing.T) {
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		wantMilli   int64
+		wantCount   int
+		wantErr     bool
+	}{
+		{
+			name:        "no GPU annotation at all: not a GPU Pod",
+			annotations: map[string]string{},
+			wantMilli:   0,
+			wantCount:   0,
+		},
+		{
+			name:        "milli of exactly 1000 (a whole GPU) succeeds, with the default count of 1",
+			annotations: map[string]string{MilliAnnotationKey: "1000"},
+			wantMilli:   1000,
+			wantCount:   1,
+		},
+		{
+			name:        "milli of 1001, one over a whole GPU, fails",
+			annotations: map[string]string{MilliAnnotationKey: "1001"},
+			wantErr:     true,
+		},
+		{
+			name:        "milli of 0 fails: a GPU Pod must ask for a positive share",
+			annotations: map[string]string{MilliAnnotationKey: "0"},
+			wantErr:     true,
+		},
+		{
+			name:        "explicit count of 2 is used instead of the default",
+			annotations: map[string]string{MilliAnnotationKey: "500", CountAnnotationKey: "2"},
+			wantMilli:   500,
+			wantCount:   2,
+		},
+		{
+			name:        "explicit count of 0 fails: a GPU Pod must ask for at least one GPU",
+			annotations: map[string]string{MilliAnnotationKey: "500", CountAnnotationKey: "0"},
+			wantErr:     true,
+		},
+		{
+			name:        "CountAnnotationKey is set but MilliAnnotationKey is missing",
+			annotations: map[string]string{CountAnnotationKey: "1"},
+			wantErr:     true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			milli, count, err := RequestedGPUOf(tt.annotations)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("RequestedGPUOf(%v) = %d, %d, <nil>, want an error", tt.annotations, milli, count)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RequestedGPUOf(%v) returned an unexpected error: %v", tt.annotations, err)
+			}
+			if milli != tt.wantMilli || count != tt.wantCount {
+				t.Errorf("RequestedGPUOf(%v) = %d, %d, want %d, %d", tt.annotations, milli, count, tt.wantMilli, tt.wantCount)
+			}
+		})
+	}
+}
