@@ -70,7 +70,7 @@ func newTestFakeAPIServer(t *testing.T) kubernetes.Interface {
 			t.Errorf("record.EndRun: %v", err)
 		}
 	})
-	m.resetFakeCluster()
+	m.resetFakeCluster(false)
 	return m.client
 }
 

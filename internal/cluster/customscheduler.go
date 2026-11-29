@@ -18,7 +18,7 @@ import (
 
 // runCustomSchedulerAndSettle asks the custom scheduler (CustomSchedulerSpec,
 // units/U04.md) for its decisions on the state as of now, validates and applies them,
-// and waits for the informer cache to catch up with the fake API server (decisions.md
+// and waits for the informer cache to catch up with the fake API server (units/U04.md
 // "落ち着いたかは...informer の cache が fake の API server に追いついたことで判定する").
 func (m *manager) runCustomSchedulerAndSettle(ctx context.Context) error {
 	if err := m.runCustomScheduler(ctx); err != nil {
@@ -36,7 +36,7 @@ func (m *manager) runCustomSchedulerAndSettle(ctx context.Context) error {
 
 // runCustomScheduler calls the custom scheduler once, validates every returned decision
 // against the state it was handed, and applies none of them if any one does not pass
-// (decisions.md "検証"). It does not wait for the informer to catch up; the caller does.
+// (units/U04.md "検証"). It does not wait for the informer to catch up; the caller does.
 func (m *manager) runCustomScheduler(ctx context.Context) error {
 	state, err := m.buildClusterState(ctx)
 	if err != nil {
@@ -109,7 +109,7 @@ func validateDecisions(state definition.ClusterState, decisions []definition.Dec
 // applyBind submits b as a Binding create, the same action kube-scheduler's default
 // binder submits (prependPodBindingReactor). The GPU indexes it chose go in the
 // Binding's annotations, which the reactor copies onto the Pod before the recorder sees
-// it (decisions.md "gpu-index は、Binding の annotation に入れ、書き込みを 1 回にする"),
+// it (units/U04.md "gpu-index は、Binding の annotation に入れ、書き込みを 1 回にする"),
 // so this run's record is written by the same reactor and recorder path as a
 // kube-scheduler run's.
 func (m *manager) applyBind(ctx context.Context, b definition.Bind) error {
@@ -164,7 +164,7 @@ func (m *manager) buildClusterState(ctx context.Context) (definition.ClusterStat
 // pendingPodsOf returns the Pods with no node yet, in submission order
 // (units/U04.md ClusterState.Pending "待機中の Pod（投入の順）"), and fails the whole
 // call if any one of them asks for a resource or constraint this port does not
-// understand (decisions.md "呼ぶ前にエラーにする").
+// understand (units/U04.md "呼ぶ前にエラーにする").
 func (m *manager) pendingPodsOf(podList *corev1.PodList) ([]definition.PendingPod, error) {
 	type ordered struct {
 		p     definition.PendingPod
@@ -180,14 +180,18 @@ func (m *manager) pendingPodsOf(podList *corev1.PodList) ([]definition.PendingPo
 		if err != nil {
 			return nil, err
 		}
-		key := util.ResourceKeyOf(p)
-		order, _ := m.podRecorder.CreationOrderOf(p)
-		submittedAt, _ := m.podRecorder.SubmittedAtOf(key)
+		// A Pod recorded by PodCreated (every Pod the fake API server has ever
+		// accepted) always has a creation order; a Pending Pod with none is a
+		// Recorder invariant broken, not a case to silently default order to 0 (which
+		// would wrongly sort it first, ahead of every genuinely earlier submission).
+		order, ok := m.podRecorder.CreationOrderOf(p)
+		if !ok {
+			return nil, fmt.Errorf("cluster.pendingPodsOf: pod %s has no recorded creation order", util.ResourceKeyOf(p))
+		}
 		withOrder = append(withOrder, ordered{
 			p: definition.PendingPod{
-				Key:         definition.PodKey{Namespace: p.Namespace, Name: p.Name},
-				Request:     req,
-				SubmittedAt: submittedAt,
+				Key:     definition.PodKey{Namespace: p.Namespace, Name: p.Name},
+				Request: req,
 			},
 			order: order,
 		})
@@ -229,21 +233,13 @@ func nodeOf(n *corev1.Node, boundPods []*corev1.Pod) (definition.Node, error) {
 	mem := n.Status.Allocatable[corev1.ResourceMemory]
 	podsCap := n.Status.Allocatable[corev1.ResourcePods]
 
-	gpuCapacity, err := pod.NodeGPUCapacityOf(n.GetAnnotations())
+	boundAnnotations := make([]map[string]string, len(boundPods))
+	for i, p := range boundPods {
+		boundAnnotations[i] = p.GetAnnotations()
+	}
+	gpuFree, gpuCapacityMilli, err := pod.NodeGPUFreeOf(n.GetAnnotations(), boundAnnotations)
 	if err != nil {
 		return definition.Node{}, fmt.Errorf("cluster.nodeOf: %w", err)
-	}
-	gpuFree := make(map[int]int64, len(gpuCapacity))
-	for key, value := range gpuCapacity {
-		idx, convErr := strconv.Atoi(strings.TrimPrefix(key, "gpu-"))
-		if convErr != nil {
-			return definition.Node{}, fmt.Errorf("cluster.nodeOf: invalid gpu capacity key %q on node %q", key, n.Name)
-		}
-		milli, convErr := strconv.ParseInt(value, 10, 64)
-		if convErr != nil {
-			return definition.Node{}, fmt.Errorf("cluster.nodeOf: invalid gpu capacity value %q on node %q", value, n.Name)
-		}
-		gpuFree[idx] = milli
 	}
 
 	var usedCPU, usedMem int64
@@ -254,13 +250,6 @@ func nodeOf(n *corev1.Node, boundPods []*corev1.Pod) (definition.Node, error) {
 		}
 		usedCPU += req.MilliCPU
 		usedMem += req.MemoryBytes
-		alloc, err := pod.PodGPUAllocationOf(p.GetAnnotations())
-		if err != nil {
-			return definition.Node{}, fmt.Errorf("cluster.nodeOf: %w", err)
-		}
-		for idx, milli := range alloc {
-			gpuFree[idx] -= milli
-		}
 	}
 
 	indexes := make([]int, 0, len(gpuFree))
@@ -280,6 +269,7 @@ func nodeOf(n *corev1.Node, boundPods []*corev1.Pod) (definition.Node, error) {
 		Capacity: definition.Resources{
 			MilliCPU:    cpu.MilliValue(),
 			MemoryBytes: mem.Value(),
+			GPUMilli:    gpuCapacityMilli,
 		},
 		Free: definition.Resources{
 			MilliCPU:    cpu.MilliValue() - usedCPU,
@@ -292,7 +282,7 @@ func nodeOf(n *corev1.Node, boundPods []*corev1.Pod) (definition.Node, error) {
 }
 
 // waitForInformerCaughtUp polls until the informer cache's Pods match apiPods exactly by
-// namespace/name and ResourceVersion (decisions.md "informer の cache が fake の API
+// namespace/name and ResourceVersion (units/U04.md "informer の cache が fake の API
 // server に追いついたことで判定する"), the same poll shape as schedulerStateOf uses for
 // the kube-scheduler path.
 func (m *manager) waitForInformerCaughtUp(ctx context.Context, apiPods []corev1.Pod) error {

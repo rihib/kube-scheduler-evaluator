@@ -71,6 +71,14 @@ func (m *manager) Run(ctx context.Context) (err error) {
 			return err
 		}
 	} else {
+		// A CustomSchedulerSpec is internal execution mode only (units/U04.md "外部実
+		// 行モードは、この口の対象にしない"): InitClusterExternalMode has nowhere to
+		// run it (external mode's real cluster runs its own real kube-scheduler), so
+		// running it anyway would silently ignore the Scheduler the caller asked for,
+		// reporting the real kube-scheduler's placements as a success.
+		if _, ok := m.schedulerSpec.(definition.CustomSchedulerSpec); ok {
+			return fmt.Errorf("scenario.Run: a CustomSchedulerSpec cannot run in external execution mode")
+		}
 		if err := cluster.InitClusterExternalMode(ctx, m.resourceManager); err != nil {
 			return err
 		}

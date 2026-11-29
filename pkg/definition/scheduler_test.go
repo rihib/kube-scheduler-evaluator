@@ -40,7 +40,7 @@ func TestNode_Place_FitsWithinCPUAndMemory(t *testing.T) {
 }
 
 // TestNode_Place_DoesNotMutateReceiver covers Place being a pure function
-// (decisions.md): calling it must not change n itself.
+// (units/U04.md): calling it must not change n itself.
 func TestNode_Place_DoesNotMutateReceiver(t *testing.T) {
 	n := node4CPU8GiOneGPU()
 	before := n

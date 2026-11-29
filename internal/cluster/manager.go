@@ -95,10 +95,16 @@ func NewManager(
 // Node whose name the scenario fixes. Creating the Pod recorder with it also clears
 // tasksCreated and completionMarked, which otherwise kept growing for the life of the
 // evaluator and could carry a stale completion mark into the next run.
-func (m *manager) resetFakeCluster() {
+//
+// collectCompletions tells the Pod recorder whether to build up ClusterState.Completed
+// (units/U04.md), which only a CustomSchedulerSpec run's Scheduler ever reads. Doing
+// this unconditionally would call pod.RequestOf on every completed Pod even in a
+// kube-scheduler run, which rejects resources this port does not understand (such as
+// reference's nvidia.com/gpu scenarios) and would log an error for every one of them.
+func (m *manager) resetFakeCluster(collectCompletions bool) {
 	fakeClient := fakeclientset.NewSimpleClientset()
 	m.client = fakeClient
-	m.podRecorder = pod.NewRecorder(m.consts, m.metricManager, m.recordManager)
+	m.podRecorder = pod.NewRecorder(m.consts, m.metricManager, m.recordManager, collectCompletions)
 
 	// PrependReactor puts a reactor in front of the chain, so the reactors registered later run earlier.
 	rv := &resourceVersionStamper{}
@@ -139,7 +145,7 @@ type manager struct {
 // schedulerKindOf names which scheduler spec runs a run (units/U04.md: written to the
 // record's header as scheduler.kind). It is derived from the spec, not supplied by the
 // caller, so it cannot disagree with which scheduler InitCluster actually starts
-// (decisions.md "どちらで動かしたかは、evaluator が...記録の先頭に書く").
+// (units/U04.md "どちらで動かしたかは、evaluator が...記録の先頭に書く").
 func schedulerKindOf(spec definition.SchedulerSpec) (string, error) {
 	switch spec.(type) {
 	case definition.KubeSchedulerSpec:
@@ -177,7 +183,7 @@ func InitCluster(
 		return fmt.Errorf("cluster.InitCluster: %w", err)
 	}
 	// Each run gets its own fake API server and Pod recorder; see resetFakeCluster.
-	m.resetFakeCluster()
+	m.resetFakeCluster(kind == "custom")
 	runCtx := m.beginRun(ctx)
 	if err := initInformers(runCtx, m); err != nil {
 		return err
@@ -188,9 +194,20 @@ func InitCluster(
 			return err
 		}
 	case definition.CustomSchedulerSpec:
+		// spec.New comes from outside evaluator (the reference repository that builds
+		// the Scenario), so it is checked at this boundary, together with the Scheduler
+		// it returns: a nil Scheduler would leave m.customScheduler nil, sending
+		// WaitForScheduler into the kube-scheduler path, where m.handlerTracker (never
+		// set for a CustomSchedulerSpec run) is nil and panics.
+		if spec.New == nil {
+			return fmt.Errorf("cluster.InitCluster: CustomSchedulerSpec.New is nil")
+		}
 		s, err := spec.New()
 		if err != nil {
 			return fmt.Errorf("cluster.InitCluster: failed to create the custom scheduler: %w", err)
+		}
+		if s == nil {
+			return fmt.Errorf("cluster.InitCluster: CustomSchedulerSpec.New returned a nil Scheduler")
 		}
 		m.customScheduler = s
 	default:
@@ -358,10 +375,16 @@ const (
 
 // WaitForScheduler waits until the scheduler has finished reacting to the events processed so far.
 //
-// In internal mode, the scheduler is considered to have finished when its state matches the fake API server
-// and nothing is left to schedule (see schedulerStateOf). It does not wait for a scheduling result of each Pod,
-// because the scheduler does not always send one: kube-scheduler does not patch a Pod that stays unschedulable
-// with the same condition.
+// In internal mode with a KubeSchedulerSpec, the scheduler is considered to have
+// finished when its state matches the fake API server and nothing is left to schedule
+// (see schedulerStateOf). It does not wait for a scheduling result of each Pod, because
+// the scheduler does not always send one: kube-scheduler does not patch a Pod that stays
+// unschedulable with the same condition.
+//
+// In internal mode with a CustomSchedulerSpec (m.customScheduler != nil, units/U04.md),
+// it instead calls the custom scheduler exactly once and applies its decisions, then
+// waits for the informer cache to catch up with that (runCustomSchedulerAndSettle):
+// there is no scheduler cache to poll, since the custom scheduler runs synchronously.
 func (m *manager) WaitForScheduler(ctx context.Context) error {
 	slog.DebugContext(ctx, "waiting for the scheduler to stabilize")
 

@@ -13,9 +13,9 @@ import (
 // carries over from the previous run.
 type Scheduler interface {
 	// Schedule decides what to do with the Pending Pods of s, given the cluster's state
-	// as of one event (decisions.md "呼ぶ時機"). The caller validates every returned
+	// as of one event (units/U04.md "呼ぶ時機"). The caller validates every returned
 	// Decision against the same state it handed to Schedule, and applies none of them if
-	// any one does not pass (decisions.md "検証").
+	// any one does not pass (units/U04.md "検証").
 	Schedule(ctx context.Context, s ClusterState) ([]Decision, error)
 }
 
@@ -37,12 +37,11 @@ type PodKey struct {
 
 // PendingPod is a Pod waiting to be placed.
 type PendingPod struct {
-	Key         PodKey
-	Request     Request
-	SubmittedAt time.Time // the virtual time the Pod was submitted
+	Key     PodKey
+	Request Request
 }
 
-// Request is a Pod's resource request. It is a comparable value (decisions.md: "要求の
+// Request is a Pod's resource request. It is a comparable value (units/U04.md: "要求の
 // 形は比較できる値にする"), so a Scheduler can tell whether two requests have the same
 // shape with ==.
 type Request struct {
@@ -82,7 +81,7 @@ type CompletedPod struct {
 	FinishedAt time.Time
 }
 
-// Decision is a closed sum type of what a Scheduler can decide (decisions.md: "決定は和
+// Decision is a closed sum type of what a Scheduler can decide (units/U04.md: "決定は和
 // 型にする"). Today it has one variant, Bind; preemption and time-scheduled decisions
 // are out of scope (decisions.md "Out of Scope") and would add variants later.
 type Decision interface {
@@ -109,7 +108,7 @@ var (
 // Place returns the Node that results from placing r at gpuIndexes on n, or an error if
 // it does not fit. n itself is unchanged: Place is a pure function, so that a
 // Scheduler's own placement decisions and the caller's validation of them
-// (decisions.md "検証") always agree about what fits, because they call this same
+// (units/U04.md "検証") always agree about what fits, because they call this same
 // function.
 //
 // gpuIndexes must be empty when r.GPUCount is 0, and must otherwise name exactly

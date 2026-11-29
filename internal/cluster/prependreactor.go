@@ -234,8 +234,8 @@ func prependPodBindingReactor(client *fakeclientset.Clientset, recorder *pod.Rec
 		pod.Status.Phase = corev1.PodRunning
 
 		// Copy the Binding's annotations onto the Pod, the same way a real kube-apiserver
-		// does. The custom scheduler port (units/U04.md) writes the GPU indexes it chose
-		// here (decisions.md "gpu-index は、Binding の annotation に入れ、書き込みを 1
+		// does. The custom scheduler port writes the GPU indexes it chose here
+		// (units/U04.md "gpu-index は、Binding の annotation に入れ、書き込みを 1
 		// 回にする"), so that the recorder below sees them already set, the same as it
 		// does for a Pod kube-scheduler placed. kube-scheduler's own default binder sets
 		// no annotations on the Binding it submits, so this is a no-op for that path.

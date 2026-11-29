@@ -99,7 +99,7 @@ func (s *scenario) RunIdentity() RunIdentity {
 }
 
 // SchedulerSpec is a closed sum type naming which scheduler runs a Scenario's runs
-// (decisions.md "Scenario のスケジューラの指定は、閉じた和型にする"): KubeSchedulerSpec
+// (units/U04.md "Scenario のスケジューラの指定は、閉じた和型にする"): KubeSchedulerSpec
 // or CustomSchedulerSpec.
 type SchedulerSpec interface {
 	isSchedulerSpec()
@@ -113,9 +113,8 @@ type KubeSchedulerSpec struct {
 
 func (KubeSchedulerSpec) isSchedulerSpec() {}
 
-// CustomSchedulerSpec runs a Scenario's runs with a Scheduler other than kube-scheduler
-// (units/U04.md), internal execution mode only (decisions.md "外部実行モードは、この口
-// の対象にしない").
+// CustomSchedulerSpec runs a Scenario's runs with a Scheduler other than kube-scheduler,
+// internal execution mode only (units/U04.md "外部実行モードは、この口の対象にしない").
 type CustomSchedulerSpec struct {
 	// New is called once at the start of each run (each iteration), so that a
 	// Scheduler's own state never carries over from the previous run.

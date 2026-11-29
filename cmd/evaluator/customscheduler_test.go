@@ -2,7 +2,6 @@ package evaluator
 
 import (
 	"context"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -98,18 +97,8 @@ func runCustomSchedulerEvaluatorExitCode(
 	generator func(chan<- definition.Event),
 ) int {
 	t.Helper()
-	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError, fakeRecordOptions(w)...)
-	eval, err := New(
-		cfg,
-		WithMetricStores(),
-		WithCustomSchedulerScenario("test", iteration, generator, newScheduler, testIdentity()),
-	)
-	if err != nil {
-		t.Fatalf("evaluator.New: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return eval.Run(ctx)
+	scenario := WithCustomSchedulerScenario("test", iteration, generator, newScheduler, testIdentity())
+	return runScenarioExitCode(t, w, scenario)
 }
 
 // runCustomSchedulerEvaluator runs the scenario once with newScheduler and returns the
@@ -202,7 +191,7 @@ func TestRun_CustomScheduler_NormalLifecycle(t *testing.T) {
 
 // TestRun_CustomScheduler_RecordsPerGPUAllocatedResource covers the custom scheduler
 // path placing a Pod on a fraction of one GPU, and writing gpu-index itself
-// (decisions.md "gpu-index は、Binding の annotation に入れ"): the record must carry the
+// (units/U04.md "gpu-index は、Binding の annotation に入れ"): the record must carry the
 // same per-GPU allocated_resource as the kube-scheduler path does
 // (TestRun_RecordsPerGPUAllocatedResource).
 func TestRun_CustomScheduler_RecordsPerGPUAllocatedResource(t *testing.T) {
@@ -221,7 +210,7 @@ func TestRun_CustomScheduler_RecordsPerGPUAllocatedResource(t *testing.T) {
 }
 
 // TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision covers
-// decisions.md "返された決定は...1 つでも通らなければ、何も反映せず、実行を失敗させる":
+// units/U04.md "返された決定は...1 つでも通らなければ、何も反映せず、実行を失敗させる":
 // a scheduler that binds a Pod to a node that does not exist must fail the run, and
 // leave no assign_node record for that Pod.
 func TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision(t *testing.T) {
@@ -239,7 +228,7 @@ func TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision(t *testing.
 }
 
 // TestRun_CustomScheduler_FailsOnAPodWithAnUnsupportedConstraint covers
-// decisions.md "扱わない資源や制約（nodeSelector など）を持つ Pod があれば、呼ぶ前にエ
+// units/U04.md "扱わない資源や制約（nodeSelector など）を持つ Pod があれば、呼ぶ前にエ
 // ラーにする": a Pod with a nodeSelector must fail the run before the scheduler is ever
 // asked to place anything, rather than being placed as if it had no constraint.
 func TestRun_CustomScheduler_FailsOnAPodWithAnUnsupportedConstraint(t *testing.T) {
@@ -255,7 +244,7 @@ func TestRun_CustomScheduler_FailsOnAPodWithAnUnsupportedConstraint(t *testing.T
 	}
 }
 
-// TestRun_CustomScheduler_CreatesANewSchedulerPerRun covers decisions.md "実行ごとに呼
+// TestRun_CustomScheduler_CreatesANewSchedulerPerRun covers units/U04.md "実行ごとに呼
 // んで作り直すので、前の実行の状態は残らない": newScheduler must be called once for each
 // of the scenario's iterations, not once for the whole evaluator run.
 func TestRun_CustomScheduler_CreatesANewSchedulerPerRun(t *testing.T) {
@@ -281,7 +270,7 @@ func TestRun_CustomScheduler_CreatesANewSchedulerPerRun(t *testing.T) {
 }
 
 // TestRun_CustomScheduler_PodWithoutRoomStaysPendingUntilRoomFrees covers
-// decisions.md "置けない Pod は、待機のまま残る": on a node with room for only one of two
+// units/U04.md "置けない Pod は、待機のまま残る": on a node with room for only one of two
 // Pods, the second must stay pending (no assign_node yet) while the first runs, and only
 // get placed once the first completes and frees the node — observable in the record as
 // the second Pod's assign_node coming after the first Pod's complete.

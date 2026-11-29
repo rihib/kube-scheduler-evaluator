@@ -73,6 +73,43 @@ func NodeGPUCapacityOf(annotations map[string]string) (map[string]string, error)
 	return capacity, nil
 }
 
+// NodeGPUFreeOf returns a Node's free GPU milli, keyed by GPU index (units/U04.md
+// ClusterState.Node.GPUs), and its total GPU capacity (units/U04.md
+// ClusterState.Node.Capacity.GPUMilli): the number of GPUs named by the Node's
+// CountAnnotationKey annotation, times gpuCapacityMilli. free starts at gpuCapacityMilli
+// for every GPU and is reduced by the allocation of each Pod in boundPodAnnotations (the
+// annotations of the Pods bound to this Node). It returns nil, 0, nil for a Node with no
+// CountAnnotationKey annotation (not a GPU node).
+//
+// Exported from package pod for the same reason as NodeGPUCapacityOf: so that a caller
+// in package cluster (units/U04.md's ClusterState builder) never has to parse the
+// "gpu-N" key format itself, keeping that detail in this one file alongside
+// PodGPUAllocationOf, which it calls.
+func NodeGPUFreeOf(nodeAnnotations map[string]string, boundPodAnnotations []map[string]string) (free map[int]int64, capacityMilli int64, err error) {
+	raw, ok := nodeAnnotations[CountAnnotationKey]
+	if !ok {
+		return nil, 0, nil
+	}
+	count, err := parseNonNegativeCount(CountAnnotationKey, raw)
+	if err != nil {
+		return nil, 0, fmt.Errorf("pod.NodeGPUFreeOf: %w", err)
+	}
+	free = make(map[int]int64, count)
+	for i := 0; i < count; i++ {
+		free[i] = gpuCapacityMilli
+	}
+	for _, annotations := range boundPodAnnotations {
+		allocated, err := PodGPUAllocationOf(annotations)
+		if err != nil {
+			return nil, 0, fmt.Errorf("pod.NodeGPUFreeOf: %w", err)
+		}
+		for idx, milli := range allocated {
+			free[idx] -= milli
+		}
+	}
+	return free, int64(count) * gpuCapacityMilli, nil
+}
+
 // RequestedGPUOf returns a pending Pod's GPU request (units/U04.md ClusterState),
 // read from its own MilliAnnotationKey and CountAnnotationKey annotations
 // (decisions.md) — the same two keys a placed Pod keeps, alongside the IndexAnnotationKey

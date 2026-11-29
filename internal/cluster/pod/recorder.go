@@ -35,28 +35,29 @@ type Recorder struct {
 	scheduledAtMap *scheduledAtMapper
 	recordManager  record.Manager
 
-	mu               sync.Mutex
-	runCtx           context.Context // carries the log attributes of the current run
-	creationOrder    map[string]uint64
-	nextOrder        uint64
-	tasksCreated     map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
-	completionMarked map[string]struct{}       // pod keys whose next deletion is a "complete", not a "delete"
-	bindErr          error                     // the first error PodScheduled held computing a bound Pod's allocation, if any
-	submittedAt      map[string]time.Time      // pod key -> virtual time of PodCreated (units/U04.md ClusterState.PendingPod)
-	completedPods    []definition.CompletedPod // this run's completions so far, in completion order (units/U04.md ClusterState.Completed)
+	mu                 sync.Mutex
+	runCtx             context.Context // carries the log attributes of the current run
+	creationOrder      map[string]uint64
+	nextOrder          uint64
+	tasksCreated       map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
+	completionMarked   map[string]struct{}       // pod keys whose next deletion is a "complete", not a "delete"
+	bindErr            error                     // the first error PodScheduled held computing a bound Pod's allocation, if any
+	collectCompletions bool                      // whether to build up completedPods (true only for a CustomSchedulerSpec run, cluster.manager.resetFakeCluster)
+	completedPods      []definition.CompletedPod // this run's completions so far, in completion order (units/U04.md ClusterState.Completed)
+	completionErr      error                     // the first error recordCompletion held, if any
 }
 
-func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager record.Manager) *Recorder {
+func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager record.Manager, collectCompletions bool) *Recorder {
 	return &Recorder{
-		consts:           c,
-		metricManager:    metricManager,
-		scheduledAtMap:   newScheduledAtMapper(),
-		recordManager:    recordManager,
-		runCtx:           context.Background(),
-		creationOrder:    make(map[string]uint64),
-		tasksCreated:     make(map[string]struct{}),
-		completionMarked: make(map[string]struct{}),
-		submittedAt:      make(map[string]time.Time),
+		consts:             c,
+		metricManager:      metricManager,
+		scheduledAtMap:     newScheduledAtMapper(),
+		recordManager:      recordManager,
+		runCtx:             context.Background(),
+		creationOrder:      make(map[string]uint64),
+		tasksCreated:       make(map[string]struct{}),
+		completionMarked:   make(map[string]struct{}),
+		collectCompletions: collectCompletions,
 	}
 }
 
@@ -95,7 +96,6 @@ func (r *Recorder) PodCreated(pod *corev1.Pod) {
 	r.mu.Lock()
 	r.creationOrder[key] = r.nextOrder
 	r.nextOrder++
-	r.submittedAt[key] = clock.VirtualTime()
 	r.mu.Unlock()
 	recordPodVirtualTime(
 		r.logContext(), metricpoint.VirtualCreatedAt, pod,
@@ -220,14 +220,16 @@ func (r *Recorder) PodScheduled(pod *corev1.Pod) {
 	}
 }
 
-// Err returns the first error PodScheduled held while computing a bound Pod's
-// allocation, if any. cluster.StopCluster checks it once a run ends, so a run that hit
-// an annotation it could not parse fails instead of reporting success with an
-// incomplete record.
+// Err returns the first error PodScheduled or recordCompletion held, if any.
+// cluster.StopCluster checks it once a run ends, so a run that hit an annotation it
+// could not parse fails instead of reporting success with an incomplete record.
 func (r *Recorder) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.bindErr
+	if r.bindErr != nil {
+		return r.bindErr
+	}
+	return r.completionErr
 }
 
 // allocatedResourceOf returns the resources a bound Pod holds on its node
@@ -271,7 +273,6 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	}
 	r.mu.Lock()
 	delete(r.creationOrder, key.String())
-	delete(r.submittedAt, key.String())
 	r.mu.Unlock()
 	virtualDeletedAt := clock.VirtualTime()
 	recordPodVirtualTime(
@@ -283,7 +284,16 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 			taskID, instanceID := string(ownerRef.UID), string(pod.UID)
 			if r.consumeCompletionMark(key) {
 				r.recordManager.Complete(taskID, instanceID)
-				r.recordCompletion(pod, scheduledAt, hadScheduledAt, virtualDeletedAt, ctx)
+				// Only a CustomSchedulerSpec run's Scheduler ever reads
+				// ClusterState.Completed, so building it up (and the pod.RequestOf
+				// call inside it, which rejects resources this port does not
+				// understand) is skipped entirely for a kube-scheduler run: otherwise
+				// an existing scenario using a resource this port does not model (such
+				// as reference's nvidia.com/gpu scenarios) would log an error on every
+				// completion of a run that has nothing wrong with it.
+				if r.collectCompletions {
+					r.recordCompletion(pod, scheduledAt, hadScheduledAt, virtualDeletedAt, ctx)
+				}
 			} else {
 				r.recordManager.Delete(taskID, instanceID)
 			}
@@ -292,23 +302,37 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 }
 
 // recordCompletion appends pod to this run's completed Pods (units/U04.md
-// ClusterState.Completed), skipping it (with a log) if its allocation cannot be read: a
-// run with an unparsable GPU annotation already fails at StopCluster through
-// Recorder.Err, so the dropped entry here never reaches a Scheduler as if it were a
-// genuine completion.
+// ClusterState.Completed). Both failure cases below are a Recorder invariant broken
+// (a Pod marked complete with no recorded scheduledAt, or an allocation this port
+// cannot read), not a possibility a well-formed run can hit, so the first one holds the
+// run's completionErr for Err to report at StopCluster (the same "hold the first
+// failure, surface it at the end" shape bindErr uses above) instead of silently handing
+// a Scheduler fewer completions than actually happened.
 func (r *Recorder) recordCompletion(pod *corev1.Pod, startedAt time.Time, hadStartedAt bool, finishedAt time.Time, ctx context.Context) {
 	if !hadStartedAt {
-		slog.WarnContext(ctx, "pod.Recorder.recordCompletion: pod had no scheduledAt, skipping ClusterState.Completed entry", "pod", util.ResourceKeyOf(pod))
+		err := fmt.Errorf("pod.Recorder.recordCompletion: pod %s has no recorded scheduledAt", util.ResourceKeyOf(pod))
+		r.setCompletionErr(err)
+		slog.ErrorContext(ctx, "pod.Recorder.recordCompletion: pod had no scheduledAt", "pod", util.ResourceKeyOf(pod))
 		return
 	}
 	cp, err := completedPodOf(pod, startedAt, finishedAt)
 	if err != nil {
-		slog.ErrorContext(ctx, "pod.Recorder.recordCompletion: failed to compute the completed pod's request, skipping ClusterState.Completed entry", "pod", util.ResourceKeyOf(pod), "error", err)
+		wrapped := fmt.Errorf("pod.Recorder.recordCompletion: %w", err)
+		r.setCompletionErr(wrapped)
+		slog.ErrorContext(ctx, "pod.Recorder.recordCompletion: failed to compute the completed pod's request", "pod", util.ResourceKeyOf(pod), "error", err)
 		return
 	}
 	r.mu.Lock()
 	r.completedPods = append(r.completedPods, cp)
 	r.mu.Unlock()
+}
+
+func (r *Recorder) setCompletionErr(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.completionErr == nil {
+		r.completionErr = err
+	}
 }
 
 // CompletedPods returns this run's completions so far, in completion order
@@ -319,15 +343,6 @@ func (r *Recorder) CompletedPods() []definition.CompletedPod {
 	out := make([]definition.CompletedPod, len(r.completedPods))
 	copy(out, r.completedPods)
 	return out
-}
-
-// SubmittedAtOf returns the virtual time a still-pending Pod was created
-// (units/U04.md ClusterState.PendingPod.SubmittedAt).
-func (r *Recorder) SubmittedAtOf(key *util.ResourceKey) (time.Time, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t, ok := r.submittedAt[key.String()]
-	return t, ok
 }
 
 // CreationOrderOf returns the position of the Pod among the Pods created through the

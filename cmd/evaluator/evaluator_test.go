@@ -184,22 +184,27 @@ func testIdentity() definition.RunIdentity {
 	}
 }
 
-// runEvaluatorExitCode runs the scenario the given number of iterations with w as the
-// record's writer, and returns the exit code of the run.
-func runEvaluatorExitCode(t *testing.T, w *fakeRecordWriter, iteration int, generator func(chan<- definition.Event)) int {
+// runScenarioExitCode runs scenario with w as the record's writer, and returns the exit
+// code of the run. runEvaluatorExitCode (kube-scheduler) and
+// runCustomSchedulerEvaluatorExitCode (cmd/evaluator/customscheduler_test.go) are thin
+// wrappers over this that differ only in how they build the Scenario.
+func runScenarioExitCode(t *testing.T, w *fakeRecordWriter, scenario definition.Scenario) int {
 	t.Helper()
 	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError, fakeRecordOptions(w)...)
-	eval, err := New(
-		cfg,
-		WithMetricStores(),
-		WithScenario("test", iteration, generator, nil, testIdentity()),
-	)
+	eval, err := New(cfg, WithMetricStores(), scenario)
 	if err != nil {
 		t.Fatalf("evaluator.New: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return eval.Run(ctx)
+}
+
+// runEvaluatorExitCode runs the scenario the given number of iterations with w as the
+// record's writer, and returns the exit code of the run.
+func runEvaluatorExitCode(t *testing.T, w *fakeRecordWriter, iteration int, generator func(chan<- definition.Event)) int {
+	t.Helper()
+	return runScenarioExitCode(t, w, WithScenario("test", iteration, generator, nil, testIdentity()))
 }
 
 // runEvaluator runs the scenario once and returns the lines of the record it wrote.
