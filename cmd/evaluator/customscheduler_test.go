@@ -476,6 +476,60 @@ func (s *capturingScheduler) Schedule(ctx context.Context, state definition.Clus
 	return firstFitScheduler{}.Schedule(ctx, state)
 }
 
+// nodeNamed returns the Node of s.Nodes with the given name, or ok=false if none has it.
+func nodeNamed(s definition.ClusterState, name string) (definition.Node, bool) {
+	for _, n := range s.Nodes {
+		if n.Name == name {
+			return n, true
+		}
+	}
+	return definition.Node{}, false
+}
+
+// TestRun_CustomScheduler_ClusterStateCarriesNodeGPUCapacity covers units/U04.md
+// ClusterState.Node.Capacity.GPUMilli carrying the node's whole GPU capacity, which stays
+// the same as Pods are placed, as opposed to its free GPU milli (Free.GPUMilli) or 0: a
+// Scheduler that sizes a Pod against the node's capacity (as Tetris does) would otherwise
+// be handed a capacity that shrinks under it, or none at all.
+func TestRun_CustomScheduler_ClusterStateCarriesNodeGPUCapacity(t *testing.T) {
+	var states []definition.ClusterState
+	newScheduler := func() (definition.Scheduler, error) {
+		return &capturingScheduler{states: &states}, nil
+	}
+	const nodeName = "gpu-capacity-node"
+	runCustomSchedulerEvaluator(t, newScheduler, func(ch chan<- definition.Event) {
+		node := testGPUNode("4", "8Gi", 2)
+		node.Name = nodeName
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testGPURequestReplicaSet("first", "1", 10*time.Second, "500", ""), 0)
+		// A second Pod submitted a second later, so that the scheduler is handed a
+		// state while the first Pod still holds part of a GPU.
+		ch <- definition.NewEvent(definition.EventTypeCreate, testGPURequestReplicaSet("second", "1", time.Second, "500", ""), time.Second)
+	})
+
+	// The state in which the second Pod is pending is a state in which the first one is
+	// already placed, so the node's free GPU milli there is below its capacity.
+	var node definition.Node
+	found := false
+	for _, s := range states {
+		if _, ok := pendingPodNamed(s, "second-"); !ok {
+			continue
+		}
+		if node, found = nodeNamed(s, nodeName); found {
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("the node never appeared in a ClusterState in which the second pod was pending")
+	}
+	if node.Capacity.GPUMilli != 2000 {
+		t.Errorf("ClusterState.Nodes[].Capacity.GPUMilli = %d, want 2000 (2 GPUs of 1000 milli each)", node.Capacity.GPUMilli)
+	}
+	if node.Free.GPUMilli != 1500 {
+		t.Errorf("ClusterState.Nodes[].Free.GPUMilli = %d, want 1500 (2000 milli less the 500 the first pod holds)", node.Free.GPUMilli)
+	}
+}
+
 // TestRun_CustomScheduler_ClusterStateCarriesCorrectPendingAndCompletedValues covers
 // units/U04.md ClusterState's Pending[].Request and Completed[] actually carrying
 // correct values, not just existing: a Scheduler that depended on them (as Tetris does)
