@@ -2,6 +2,7 @@ package evaluator
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -307,5 +308,223 @@ func TestRun_CustomScheduler_PodWithoutRoomStaysPendingUntilRoomFrees(t *testing
 	if mustFloat(t, firstComplete[0]["seq"], "seq") >= mustFloat(t, secondAssign[0]["seq"], "seq") {
 		t.Errorf("second pod's assign_node (seq %v) did not come after the first pod's complete (seq %v): it should have stayed pending until the node freed up",
 			secondAssign[0]["seq"], firstComplete[0]["seq"])
+	}
+}
+
+// pendingPodNamed returns the PendingPod of s.Pending whose name has the given prefix
+// (a ReplicaSet-owned Pod's generated name always starts with "<namePrefix>-"), or
+// ok=false if none does.
+func pendingPodNamed(s definition.ClusterState, prefix string) (definition.PendingPod, bool) {
+	for _, p := range s.Pending {
+		if strings.HasPrefix(p.Key.Name, prefix) {
+			return p, true
+		}
+	}
+	return definition.PendingPod{}, false
+}
+
+// mixedValidityScheduler waits until both goodPrefix's and badPrefix's Pod are pending,
+// then returns one call binding goodPrefix's Pod correctly to node and badPrefix's Pod
+// to a node that does not exist — a single Schedule call mixing one valid and one
+// invalid decision (units/U04.md "返された決定は...1 つでも通らなければ、何も反映せ
+// ず、実行を失敗させる").
+type mixedValidityScheduler struct{ node, goodPrefix, badPrefix string }
+
+func newMixedValidityScheduler(node, goodPrefix, badPrefix string) func() (definition.Scheduler, error) {
+	return func() (definition.Scheduler, error) {
+		return mixedValidityScheduler{node: node, goodPrefix: goodPrefix, badPrefix: badPrefix}, nil
+	}
+}
+
+func (s mixedValidityScheduler) Schedule(_ context.Context, state definition.ClusterState) ([]definition.Decision, error) {
+	good, hasGood := pendingPodNamed(state, s.goodPrefix)
+	bad, hasBad := pendingPodNamed(state, s.badPrefix)
+	if !hasGood || !hasBad {
+		return nil, nil
+	}
+	return []definition.Decision{
+		definition.Bind{Pod: good.Key, Node: s.node},
+		definition.Bind{Pod: bad.Key, Node: "no-such-node"},
+	}, nil
+}
+
+// TestRun_CustomScheduler_FailsWithoutReflectingAnythingWhenOneOfSeveralDecisionsIsInvalid
+// covers units/U04.md "1 つでも通らなければ、何も反映せず、実行を失敗させる" for a call
+// that mixes a valid decision with an invalid one: the valid one must not be reflected
+// either, unlike a partial-apply implementation that would have bound the good Pod
+// before discovering the bad one.
+func TestRun_CustomScheduler_FailsWithoutReflectingAnythingWhenOneOfSeveralDecisionsIsInvalid(t *testing.T) {
+	w := &fakeRecordWriter{}
+	code := runCustomSchedulerEvaluatorExitCode(t, w, 1, newMixedValidityScheduler("mixed-validity-node", "good-", "bad-"), func(ch chan<- definition.Event) {
+		node := testNode("4", "8Gi")
+		node.Name = "mixed-validity-node"
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("good", "1", 0, time.Hour), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("bad", "1", 0, time.Hour), time.Second)
+	})
+	if code == 0 {
+		t.Errorf("evaluator.Run: exit code 0, want non-zero when one of several decisions in a call is invalid")
+	}
+	if assigned := findTransitions(w.linesCopy(), "assign_node", ""); len(assigned) != 0 {
+		t.Errorf("found %d assign_node record(s), want none: the valid decision must not be reflected either", len(assigned))
+	}
+}
+
+// doubleBookScheduler waits until a Pod is pending for every one of names, then returns
+// one Bind per name, all to the same node, in the same call — testing that validation
+// checks the decisions of one call cumulatively (against each other), not each one only
+// against the original snapshot.
+type doubleBookScheduler struct {
+	node  string
+	names []string
+}
+
+func newDoubleBookScheduler(node string, names ...string) func() (definition.Scheduler, error) {
+	return func() (definition.Scheduler, error) {
+		return doubleBookScheduler{node: node, names: names}, nil
+	}
+}
+
+func (s doubleBookScheduler) Schedule(_ context.Context, state definition.ClusterState) ([]definition.Decision, error) {
+	keys := make([]definition.PodKey, 0, len(s.names))
+	for _, name := range s.names {
+		p, ok := pendingPodNamed(state, name)
+		if !ok {
+			return nil, nil
+		}
+		keys = append(keys, p.Key)
+	}
+	out := make([]definition.Decision, len(keys))
+	for i, k := range keys {
+		out[i] = definition.Bind{Pod: k, Node: s.node}
+	}
+	return out, nil
+}
+
+// TestRun_CustomScheduler_FailsWhenTwoDecisionsInTheSameCallOverbookTheSameNode covers
+// the same "検証" decision, but for two decisions that are each individually plausible
+// against the original snapshot and only conflict with each other: a node with room for
+// only one of two 1-CPU Pods, bound by both in the same call. If validation checked each
+// decision only against the original snapshot (not cumulatively against each other), both
+// would incorrectly pass.
+func TestRun_CustomScheduler_FailsWhenTwoDecisionsInTheSameCallOverbookTheSameNode(t *testing.T) {
+	w := &fakeRecordWriter{}
+	code := runCustomSchedulerEvaluatorExitCode(t, w, 1, newDoubleBookScheduler("overbooked-node", "first-", "second-"), func(ch chan<- definition.Event) {
+		node := testNode("1", "8Gi")
+		node.Name = "overbooked-node"
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("first", "1", 0, time.Hour), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("second", "1", 0, time.Hour), time.Second)
+	})
+	if code == 0 {
+		t.Errorf("evaluator.Run: exit code 0, want non-zero when two decisions in the same call overbook the same node")
+	}
+	if assigned := findTransitions(w.linesCopy(), "assign_node", ""); len(assigned) != 0 {
+		t.Errorf("found %d assign_node record(s), want none", len(assigned))
+	}
+}
+
+// forcedBindScheduler always binds the first pending Pod to node, without regard for
+// whether it fits — standing in for a buggy scheduler that places a Pod on a node that
+// exists but does not have enough free resources (as opposed to invalidNodeScheduler's
+// node that does not exist at all).
+type forcedBindScheduler struct{ node string }
+
+func newForcedBindScheduler(node string) func() (definition.Scheduler, error) {
+	return func() (definition.Scheduler, error) {
+		return forcedBindScheduler{node: node}, nil
+	}
+}
+
+func (s forcedBindScheduler) Schedule(_ context.Context, state definition.ClusterState) ([]definition.Decision, error) {
+	if len(state.Pending) == 0 {
+		return nil, nil
+	}
+	return []definition.Decision{definition.Bind{Pod: state.Pending[0].Key, Node: s.node}}, nil
+}
+
+// TestRun_CustomScheduler_FailsWhenADecisionDoesNotFitOnAnExistingNode covers
+// Node.Place's failure path reached through the custom scheduler: a Pod bound to a node
+// that exists but does not have enough free CPU, as opposed to
+// TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision's node that does not
+// exist at all.
+func TestRun_CustomScheduler_FailsWhenADecisionDoesNotFitOnAnExistingNode(t *testing.T) {
+	w := &fakeRecordWriter{}
+	code := runCustomSchedulerEvaluatorExitCode(t, w, 1, newForcedBindScheduler("too-small-node"), func(ch chan<- definition.Event) {
+		node := testNode("1", "8Gi")
+		node.Name = "too-small-node"
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("oversized", "4", 0, time.Hour), 0)
+	})
+	if code == 0 {
+		t.Errorf("evaluator.Run: exit code 0, want non-zero when a decision does not fit on a node that exists")
+	}
+	if assigned := findTransitions(w.linesCopy(), "assign_node", ""); len(assigned) != 0 {
+		t.Errorf("found %d assign_node record(s), want none", len(assigned))
+	}
+}
+
+// capturingScheduler records every ClusterState it is handed, then places Pods the same
+// way firstFitScheduler does (so that the run it is used in still succeeds and
+// completions actually happen).
+type capturingScheduler struct {
+	states *[]definition.ClusterState
+}
+
+func (s *capturingScheduler) Schedule(ctx context.Context, state definition.ClusterState) ([]definition.Decision, error) {
+	*s.states = append(*s.states, state)
+	return firstFitScheduler{}.Schedule(ctx, state)
+}
+
+// TestRun_CustomScheduler_ClusterStateCarriesCorrectPendingAndCompletedValues covers
+// units/U04.md ClusterState's Pending[].Request and Completed[] actually carrying
+// correct values, not just existing: a Scheduler that depended on them (as Tetris does)
+// would receive wrong data silently otherwise.
+func TestRun_CustomScheduler_ClusterStateCarriesCorrectPendingAndCompletedValues(t *testing.T) {
+	var states []definition.ClusterState
+	newScheduler := func() (definition.Scheduler, error) {
+		return &capturingScheduler{states: &states}, nil
+	}
+	runCustomSchedulerEvaluator(t, newScheduler, func(ch chan<- definition.Event) {
+		node := testNode("1", "8Gi")
+		node.Name = "capture-node"
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("first", "1", 0, time.Second), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("second", "1", 0, time.Second), 0)
+	})
+
+	var pending definition.PendingPod
+	foundPending := false
+	for _, s := range states {
+		if p, ok := pendingPodNamed(s, "second-"); ok {
+			pending = p
+			foundPending = true
+			break
+		}
+	}
+	if !foundPending {
+		t.Fatalf("the second pod never appeared in ClusterState.Pending")
+	}
+	if pending.Request.MilliCPU != 1000 {
+		t.Errorf("ClusterState.Pending[].Request.MilliCPU = %d, want 1000 (1 CPU)", pending.Request.MilliCPU)
+	}
+
+	var completed definition.CompletedPod
+	foundCompleted := false
+	for _, s := range states {
+		if len(s.Completed) > 0 {
+			completed = s.Completed[0]
+			foundCompleted = true
+			break
+		}
+	}
+	if !foundCompleted {
+		t.Fatalf("ClusterState.Completed never carried an entry")
+	}
+	if completed.Request.MilliCPU != 1000 {
+		t.Errorf("ClusterState.Completed[0].Request.MilliCPU = %d, want 1000 (1 CPU)", completed.Request.MilliCPU)
+	}
+	if got := completed.FinishedAt.Sub(completed.StartedAt); got != time.Second {
+		t.Errorf("ClusterState.Completed[0].FinishedAt - StartedAt = %v, want 1s (the Pod's execution duration)", got)
 	}
 }
