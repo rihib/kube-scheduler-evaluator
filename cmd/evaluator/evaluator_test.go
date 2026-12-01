@@ -284,10 +284,8 @@ func TestRun_NormalLifecycle(t *testing.T) {
 		if got := input["params"]; !reflect.DeepEqual(got, wantParams) {
 			t.Errorf("input.params = %v, want %v", got, wantParams)
 		}
-		for _, key := range []string{"trace_name", "trace_version", "input_seed", "rho", "reference_commit"} {
-			if _, ok := input[key]; ok {
-				t.Errorf("input.%s is in the header, but no field of the input is fixed by the evaluator", key)
-			}
+		if len(input) != 3 {
+			t.Errorf("input has the keys %v, want exactly id, seed and params: no field of the input is fixed by the evaluator", input)
 		}
 		execution, ok := header["execution"].(map[string]any)
 		if !ok {

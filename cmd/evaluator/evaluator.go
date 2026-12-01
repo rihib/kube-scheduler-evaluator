@@ -26,9 +26,9 @@ type Evaluator interface {
 // ErrCustomSchedulerInExternalMode is returned by New when a Scenario asks to be run with
 // a Scheduler of its own (definition.CustomSchedulerSpec) in external execution mode.
 // External mode's real cluster runs its own real kube-scheduler and has nowhere to run
-// another one, so running the
-// scenario anyway would silently ignore the Scheduler the caller asked for and report the
-// real kube-scheduler's placements as that Scheduler's result.
+// another one, so running the scenario anyway would silently ignore the Scheduler the
+// caller asked for and report the real kube-scheduler's placements as that Scheduler's
+// result.
 var ErrCustomSchedulerInExternalMode = errors.New("a CustomSchedulerSpec cannot run in external execution mode")
 
 // New creates a new Evaluator instance.

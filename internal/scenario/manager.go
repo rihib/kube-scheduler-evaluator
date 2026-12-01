@@ -74,8 +74,8 @@ func (m *manager) Run(ctx context.Context) (err error) {
 		}
 	} else {
 		// A Scenario with a CustomSchedulerSpec never reaches here: external execution
-		// mode has nowhere to run a Scheduler of its own, so evaluator.New refuses that combination at
-		// construction (ErrCustomSchedulerInExternalMode).
+		// mode has nowhere to run a Scheduler of its own, so evaluator.New refuses
+		// that combination at construction (ErrCustomSchedulerInExternalMode).
 		if err := cluster.InitClusterExternalMode(ctx, m.resourceManager); err != nil {
 			return err
 		}

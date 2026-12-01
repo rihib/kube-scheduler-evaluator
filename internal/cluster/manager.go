@@ -201,10 +201,11 @@ func InitCluster(
 			return err
 		}
 	case definition.CustomSchedulerSpec:
-		// spec.New comes from the caller that builds the Scenario, so it is checked at this boundary, together with the Scheduler
-		// it returns: a nil Scheduler would leave m.customScheduler nil, sending
-		// WaitForScheduler into the kube-scheduler path, where m.handlerTracker (never
-		// set for a CustomSchedulerSpec run) is nil and panics.
+		// spec.New comes from the caller that builds the Scenario, so it is checked
+		// at this boundary, together with the Scheduler it returns: a nil Scheduler
+		// would leave m.customScheduler nil, sending WaitForScheduler into the
+		// kube-scheduler path, where m.handlerTracker (never set for a
+		// CustomSchedulerSpec run) is nil and panics.
 		if spec.New == nil {
 			return fmt.Errorf("cluster.InitCluster: CustomSchedulerSpec.New is nil")
 		}

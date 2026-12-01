@@ -120,13 +120,13 @@ func scenarioGenerator1(ch chan<- Event) {
           corev1.ResourceCPU:    resource.MustParse(nodeCPU),
           corev1.ResourceMemory: resource.MustParse(nodeMem),
           corev1.ResourcePods:   resource.MustParse("110"),
-          "example.com/slot":     resource.MustParse(nodeSlots),
+          "example.com/slot":    resource.MustParse(nodeSlots),
         },
         Allocatable: corev1.ResourceList{
           corev1.ResourceCPU:    resource.MustParse(nodeCPU),
           corev1.ResourceMemory: resource.MustParse(nodeMem),
           corev1.ResourcePods:   resource.MustParse("110"),
-          "example.com/slot":     resource.MustParse(nodeSlots),
+          "example.com/slot":    resource.MustParse(nodeSlots),
         },
       },
     }
@@ -174,12 +174,12 @@ func scenarioGenerator1(ch chan<- Event) {
                   Requests: corev1.ResourceList{
                     corev1.ResourceCPU:    resource.MustParse(podCPU),
                     corev1.ResourceMemory: resource.MustParse(podMem),
-                    "example.com/slot":     resource.MustParse(podSlots),
+                    "example.com/slot":    resource.MustParse(podSlots),
                   },
                   Limits: corev1.ResourceList{
                     corev1.ResourceCPU:    resource.MustParse(podCPU),
                     corev1.ResourceMemory: resource.MustParse(podMem),
-                    "example.com/slot":     resource.MustParse(podSlots),
+                    "example.com/slot":    resource.MustParse(podSlots),
                   },
                 },
               },

@@ -16,8 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// laneAdapter is an adapter of an invented kind, written to look nothing like the
-// annotation format evaluator used to understand: a node has numbered lanes ("lane:<i>",
+// laneAdapter is an adapter of an invented kind: a node has numbered lanes ("lane:<i>",
 // 100 each) named by its "example.com/lanes" annotation; a Pod asks for a share of one
 // lane with "example.com/lane-share"; the lane it was given is written to
 // "example.com/lane-taken" as "<key>=<quantity>". An allocation satisfies a request when
