@@ -243,7 +243,7 @@ func (c config) resolvedVersionProvider() record.VersionProvider {
 	if c.versionProvider != nil {
 		return c.versionProvider
 	}
-	return record.EvaluatorCommit
+	return record.EvaluatorVersion
 }
 
 func (c config) resolvedHardwareInfoProvider() record.HardwareInfoProvider {
