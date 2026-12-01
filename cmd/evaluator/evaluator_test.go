@@ -184,22 +184,27 @@ func testIdentity() definition.RunIdentity {
 	}
 }
 
-// runEvaluatorExitCode runs the scenario the given number of iterations with w as the
-// record's writer, and returns the exit code of the run.
-func runEvaluatorExitCode(t *testing.T, w *fakeRecordWriter, iteration int, generator func(chan<- definition.Event)) int {
+// runScenarioExitCode runs scenario with w as the record's writer, and returns the exit
+// code of the run. runEvaluatorExitCode (kube-scheduler) and
+// runCustomSchedulerEvaluatorExitCode (cmd/evaluator/customscheduler_test.go) are thin
+// wrappers over this that differ only in how they build the Scenario.
+func runScenarioExitCode(t *testing.T, w *fakeRecordWriter, scenario definition.Scenario) int {
 	t.Helper()
 	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError, fakeRecordOptions(w)...)
-	eval, err := New(
-		cfg,
-		WithMetricStores(),
-		WithScenario("test", iteration, generator, nil, testIdentity()),
-	)
+	eval, err := New(cfg, WithMetricStores(), scenario)
 	if err != nil {
 		t.Fatalf("evaluator.New: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return eval.Run(ctx)
+}
+
+// runEvaluatorExitCode runs the scenario the given number of iterations with w as the
+// record's writer, and returns the exit code of the run.
+func runEvaluatorExitCode(t *testing.T, w *fakeRecordWriter, iteration int, generator func(chan<- definition.Event)) int {
+	t.Helper()
+	return runScenarioExitCode(t, w, WithScenario("test", iteration, generator, nil, testIdentity()))
 }
 
 // runEvaluator runs the scenario once and returns the lines of the record it wrote.
@@ -762,6 +767,28 @@ func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "WithRecordOutputDir") {
 		t.Errorf("evaluator.New error = %q, want it to name the option to set", err)
+	}
+}
+
+// TestNew_RefusesACustomSchedulerInExternalMode covers units/U04.md "外部実行モードは、
+// この口の対象にしない": external mode's real cluster runs its own real kube-scheduler, so
+// a scenario asking for a Scheduler of its own must be refused rather than run as if the
+// real kube-scheduler's placements were that Scheduler's result. Like
+// TestNew_RequiresAPlaceToWriteTheRecordInInternalMode, the refusal belongs at
+// construction: the managers New builds connect to external mode's real etcd on the way
+// up, so a later refusal would demand a reachable cluster first.
+func TestNew_RefusesACustomSchedulerInExternalMode(t *testing.T) {
+	// External mode's own config is only validated as strings (consts.NewConstsExternalMode
+	// parses them, touching neither the file nor the cluster), so these stand-in values
+	// carry the config as far as this refusal.
+	cfg := WithConfig(testUserID, "/nonexistent/kubeconfig", "/registry", "http://127.0.0.1:2379", true, slog.LevelError)
+	eval, err := New(
+		cfg,
+		WithMetricStores(),
+		WithCustomSchedulerScenario("test", 1, func(chan<- definition.Event) {}, newFirstFitScheduler, testIdentity()),
+	)
+	if !errors.Is(err, ErrCustomSchedulerInExternalMode) {
+		t.Errorf("evaluator.New returned (%v, %v), want an error matching ErrCustomSchedulerInExternalMode", eval, err)
 	}
 }
 

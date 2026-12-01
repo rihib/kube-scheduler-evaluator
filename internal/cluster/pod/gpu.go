@@ -73,6 +73,106 @@ func NodeGPUCapacityOf(annotations map[string]string) (map[string]string, error)
 	return capacity, nil
 }
 
+// NodeGPUFreeOf returns a Node's free GPU milli, keyed by GPU index (units/U04.md
+// ClusterState.Node.GPUs), and its total GPU capacity (units/U04.md
+// ClusterState.Node.Capacity.GPUMilli): the number of GPUs named by the Node's
+// CountAnnotationKey annotation, times gpuCapacityMilli. free starts at gpuCapacityMilli
+// for every GPU and is reduced by the allocation of each Pod in boundPodAnnotations (the
+// annotations of the Pods bound to this Node). It returns nil, 0, nil for a Node with no
+// CountAnnotationKey annotation (not a GPU node).
+//
+// Exported from package pod for the same reason as NodeGPUCapacityOf: so that a caller
+// in package cluster (units/U04.md's ClusterState builder) never has to parse the
+// "gpu-N" key format itself, keeping that detail in this one file alongside
+// PodGPUAllocationOf, which it calls.
+func NodeGPUFreeOf(nodeAnnotations map[string]string, boundPodAnnotations []map[string]string) (free map[int]int64, capacityMilli int64, err error) {
+	raw, ok := nodeAnnotations[CountAnnotationKey]
+	if !ok {
+		return nil, 0, nil
+	}
+	count, err := parseNonNegativeCount(CountAnnotationKey, raw)
+	if err != nil {
+		return nil, 0, fmt.Errorf("pod.NodeGPUFreeOf: %w", err)
+	}
+	free = make(map[int]int64, count)
+	for i := 0; i < count; i++ {
+		free[i] = gpuCapacityMilli
+	}
+	for _, annotations := range boundPodAnnotations {
+		allocated, err := PodGPUAllocationOf(annotations)
+		if err != nil {
+			return nil, 0, fmt.Errorf("pod.NodeGPUFreeOf: %w", err)
+		}
+		for idx, milli := range allocated {
+			free[idx] -= milli
+		}
+	}
+	return free, int64(count) * gpuCapacityMilli, nil
+}
+
+// RequestedGPUOf returns a pending Pod's GPU request (units/U04.md ClusterState),
+// read from its own MilliAnnotationKey and CountAnnotationKey annotations
+// (decisions.md) — the same two keys a placed Pod keeps, alongside the IndexAnnotationKey
+// the scheduler adds. It returns milli 0 and count 0 for a Pod that does not request a
+// GPU at all (no MilliAnnotationKey). count defaults to 1 (one Pod sharing less than one
+// GPU) when CountAnnotationKey is absent.
+func RequestedGPUOf(annotations map[string]string) (milli int64, count int, err error) {
+	milliRaw, hasMilli := annotations[MilliAnnotationKey]
+	if !hasMilli {
+		if _, hasCount := annotations[CountAnnotationKey]; hasCount {
+			return 0, 0, fmt.Errorf("pod.RequestedGPUOf: %s is set but %s is missing", CountAnnotationKey, MilliAnnotationKey)
+		}
+		return 0, 0, nil
+	}
+	m, err := parseNonNegativeCount(MilliAnnotationKey, milliRaw)
+	if err != nil {
+		return 0, 0, err
+	}
+	if m < 1 || m > gpuCapacityMilli {
+		return 0, 0, fmt.Errorf("pod.RequestedGPUOf: %s %q must be between 1 and %d", MilliAnnotationKey, milliRaw, gpuCapacityMilli)
+	}
+	requestedCount := 1
+	if countRaw, ok := annotations[CountAnnotationKey]; ok {
+		c, err := parseNonNegativeCount(CountAnnotationKey, countRaw)
+		if err != nil {
+			return 0, 0, err
+		}
+		if c < 1 {
+			return 0, 0, fmt.Errorf("pod.RequestedGPUOf: %s %q must be at least 1", CountAnnotationKey, countRaw)
+		}
+		requestedCount = c
+	}
+	return int64(m), requestedCount, nil
+}
+
+// PodGPUAllocationOf returns a bound Pod's GPU allocation, keyed by GPU index (an int,
+// unlike gpuAllocatedResourceOf's "gpu-N" string keys for the record), for callers that
+// need to subtract the allocation from a Node's free GPU milli (units/U04.md
+// ClusterState). It returns nil, nil for a Pod that is not a GPU Pod.
+func PodGPUAllocationOf(annotations map[string]string) (map[int]int64, error) {
+	allocated, err := gpuAllocatedResourceOf(annotations)
+	if err != nil {
+		return nil, fmt.Errorf("pod.PodGPUAllocationOf: %w", err)
+	}
+	if len(allocated) == 0 {
+		return nil, nil
+	}
+	out := make(map[int]int64, len(allocated))
+	for key, value := range allocated {
+		idxStr := strings.TrimPrefix(key, "gpu-")
+		idx, err := strconv.Atoi(idxStr)
+		if err != nil {
+			return nil, fmt.Errorf("pod.PodGPUAllocationOf: invalid allocated_resource key %q", key)
+		}
+		milli, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("pod.PodGPUAllocationOf: invalid allocated_resource value %q for %q", value, key)
+		}
+		out[idx] = milli
+	}
+	return out, nil
+}
+
 // gpuAllocatedResourceOf returns the per-GPU allocated_resource entries
 // (units/U03.md) for a bound Pod whose IndexAnnotationKey annotation names the GPUs
 // it was placed on (the scheduler's allocation result), each holding the share named

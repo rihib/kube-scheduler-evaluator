@@ -2,6 +2,7 @@ package evaluator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -23,6 +24,14 @@ import (
 type Evaluator interface {
 	Run(context.Context) int // Run starts the evaluator and runs the evaluation process.
 }
+
+// ErrCustomSchedulerInExternalMode is returned by New when a Scenario asks to be run with
+// a Scheduler of its own (definition.CustomSchedulerSpec) in external execution mode.
+// External mode's real cluster runs its own real kube-scheduler and has nowhere to run
+// another one (units/U04.md "外部実行モードは、この口の対象にしない"), so running the
+// scenario anyway would silently ignore the Scheduler the caller asked for and report the
+// real kube-scheduler's placements as that Scheduler's result.
+var ErrCustomSchedulerInExternalMode = errors.New("a CustomSchedulerSpec cannot run in external execution mode")
 
 // New creates a new Evaluator instance.
 func New(
@@ -49,6 +58,17 @@ func New(
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Refuse the combination here, before anything is built: the managers below connect
+	// to external mode's real etcd as they are constructed, so a refusal any later would
+	// demand a reachable cluster before telling the caller its scenario can never run
+	// there.
+	if config.externalMode {
+		for _, s := range scenarios {
+			if _, ok := s.SchedulerSpec().(definition.CustomSchedulerSpec); ok {
+				return nil, fmt.Errorf("evaluator.New: %w", ErrCustomSchedulerInExternalMode)
+			}
+		}
 	}
 	metricManager, err := metric.NewManager(c)
 	if err != nil {
@@ -238,14 +258,26 @@ func WithMetricStores(stores ...definition.MetricStore) []definition.MetricStore
 	return stores
 }
 
-// WithScenario creates a Scenario instance. identity identifies this scenario's runs
-// in the transition record (research.md section 11.5); the evaluator cannot derive it
-// itself (units/U01.md).
+// WithScenario creates a Scenario instance that runs with kube-scheduler. identity
+// identifies this scenario's runs in the transition record (research.md section 11.5);
+// the evaluator cannot derive it itself (units/U01.md).
 func WithScenario(
 	name string, iteration int, generator generatorFn,
 	registry runtime.Registry, identity definition.RunIdentity, opts ...scheduler.Option,
 ) definition.Scenario {
 	return definition.NewScenario(name, iteration, generator, registry, identity, opts...)
+}
+
+// WithCustomSchedulerScenario creates a Scenario that runs with a Scheduler other than
+// kube-scheduler (units/U04.md), instead of a registry and kube-scheduler options.
+// newScheduler is called once at the start of each run (each iteration), so a
+// Scheduler's own state never carries over from the previous run. identity identifies
+// this scenario's runs in the transition record, the same as WithScenario.
+func WithCustomSchedulerScenario(
+	name string, iteration int, generator generatorFn,
+	newScheduler func() (definition.Scheduler, error), identity definition.RunIdentity,
+) definition.Scenario {
+	return definition.NewCustomSchedulerScenario(name, iteration, generator, newScheduler, identity)
 }
 
 type generatorFn func(chan<- definition.Event)
