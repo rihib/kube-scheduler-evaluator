@@ -88,17 +88,15 @@ type header struct {
 }
 
 type inputInfo struct {
-	TraceName       string  `json:"trace_name"`
-	TraceVersion    string  `json:"trace_version"`
-	ReferenceCommit string  `json:"reference_commit"`
-	InputSeed       string  `json:"input_seed"`
-	Rho             float64 `json:"rho"`
+	ID     string            `json:"id"`
+	Seed   string            `json:"seed"`
+	Params map[string]string `json:"params"`
 }
 
 type executionInfo struct {
-	EvaluatorCommit string `json:"evaluator_commit"`
-	ReferenceCommit string `json:"reference_commit"`
-	Hardware        string `json:"hardware"`
+	EvaluatorVersion string `json:"evaluator_version"`
+	CallerCommit     string `json:"caller_commit"`
+	Hardware         string `json:"hardware"`
 }
 
 type schedulerInfo struct {
@@ -220,31 +218,33 @@ func (m *manager) BeginRun(ctx context.Context, info RunInfo) error {
 	if err != nil {
 		return fmt.Errorf("record.BeginRun: failed to open writer: %w", err)
 	}
-	evaluatorCommit, err := m.versionProvider()
+	evaluatorVersion, err := m.versionProvider()
 	if err != nil {
 		w.Close()
-		return fmt.Errorf("record.BeginRun: failed to get evaluator commit: %w", err)
+		return fmt.Errorf("record.BeginRun: failed to get evaluator version: %w", err)
 	}
 	hw, err := m.hardwareInfoProvider()
 	if err != nil {
 		w.Close()
 		return fmt.Errorf("record.BeginRun: failed to get hardware info: %w", err)
 	}
+	params := info.Identity.Params
+	if params == nil {
+		params = map[string]string{}
+	}
 	h := header{
 		EvaluationID: info.EvaluationID,
 		ScenarioID:   info.ScenarioID,
 		Iteration:    info.Iteration,
 		Input: inputInfo{
-			TraceName:       info.Identity.TraceName,
-			TraceVersion:    info.Identity.TraceVersion,
-			ReferenceCommit: info.Identity.ReferenceCommit,
-			InputSeed:       info.Identity.InputSeed,
-			Rho:             info.Identity.Rho,
+			ID:     info.Identity.InputID,
+			Seed:   info.Identity.Seed,
+			Params: params,
 		},
 		Execution: executionInfo{
-			EvaluatorCommit: evaluatorCommit,
-			ReferenceCommit: info.Identity.ReferenceCommit,
-			Hardware:        hw,
+			EvaluatorVersion: evaluatorVersion,
+			CallerCommit:     info.Identity.CallerCommit,
+			Hardware:         hw,
 		},
 		Scheduler: schedulerInfo{
 			Kind:    info.SchedulerKind,

@@ -176,11 +176,6 @@ func testGPUReplicaSet(namePrefix, podCPU string, priority int32, executionDurat
 
 func testIdentity() definition.RunIdentity {
 	return definition.RunIdentity{
-		TraceName:        "openb",
-		TraceVersion:     "v1",
-		ReferenceCommit:  "reference-commit-abc",
-		InputSeed:        "seed-1",
-		Rho:              1.1,
 		SchedulerProfile: "LeastAllocated",
 		InputID:          "input-v1",
 		Seed:             "seed-1",
