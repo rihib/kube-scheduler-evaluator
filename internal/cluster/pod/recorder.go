@@ -391,12 +391,11 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	}
 }
 
-// recordCompletion appends pod to this run's completed Pods. Both failure cases below are a Recorder invariant broken
-// (a Pod marked complete with no recorded scheduledAt, or an allocation this port
-// cannot read), not a possibility a well-formed run can hit, so the first one holds the
-// run's firstErr for Err to report at StopCluster (the same "hold the first
-// failure, surface it at the end" shape firstErr uses above) instead of silently handing
-// a Scheduler fewer completions than actually happened.
+// recordCompletion appends pod to this run's completed Pods. Both failure cases below
+// are a Recorder invariant broken (a Pod marked complete with no recorded scheduledAt, or
+// a request detail an adapter cannot read), not a possibility a well-formed run can hit.
+// The first failure is held for Err to report at StopCluster (see holdErr), instead of
+// silently handing a Scheduler fewer completions than actually happened.
 func (r *Recorder) recordCompletion(pod *corev1.Pod, startedAt time.Time, hadStartedAt bool, finishedAt time.Time, ctx context.Context) {
 	if !hadStartedAt {
 		err := fmt.Errorf("pod.Recorder.recordCompletion: pod %s has no recorded scheduledAt", util.ResourceKeyOf(pod))
