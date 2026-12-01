@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,7 +77,7 @@ func fakeRecordOptions(w *fakeRecordWriter) []ConfigOption {
 			return w, nil
 		}),
 		WithVersionProvider(func() (string, error) {
-			return "fake-evaluator-commit", nil
+			return "fake-evaluator-version", nil
 		}),
 		WithHardwareInfoProvider(func() (string, error) {
 			return "fake-hardware", nil
@@ -264,6 +265,29 @@ func mustFloat(t *testing.T, v any, what string) float64 {
 	return f
 }
 
+// TestRun_FailsWhenTheEvaluatorsVersionCannotBeTold covers a run that does not start
+// when the evaluator cannot tell which version it is, instead of writing a record that
+// does not say which evaluator produced it.
+func TestRun_FailsWhenTheEvaluatorsVersionCannotBeTold(t *testing.T) {
+	w := &fakeRecordWriter{}
+	opts := append(fakeRecordOptions(w), WithVersionProvider(func() (string, error) {
+		return "", errors.New("no version")
+	}))
+	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError, opts...)
+	eval, err := New(cfg, WithMetricStores(), WithScenario("test", 1, func(chan<- definition.Event) {}, nil, testIdentity()))
+	if err != nil {
+		t.Fatalf("evaluator.New: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if code := eval.Run(ctx); code == 0 {
+		t.Errorf("evaluator.Run: exit code 0, want a failure")
+	}
+	if lines := w.linesCopy(); len(lines) != 0 {
+		t.Errorf("the writer received %d lines, want none", len(lines))
+	}
+}
+
 // TestRun_NormalLifecycle covers a Pod that is created, placed, started and completed
 // without contention: create_task, assign_node, start, complete and release.
 func TestRun_NormalLifecycle(t *testing.T) {
@@ -281,21 +305,30 @@ func TestRun_NormalLifecycle(t *testing.T) {
 		if !ok {
 			t.Fatalf("header has no input section: %v", header)
 		}
-		if got := input["trace_name"]; got != "openb" {
-			t.Errorf("input.trace_name = %v, want openb", got)
+		if got := input["id"]; got != "input-v1" {
+			t.Errorf("input.id = %v, want input-v1", got)
 		}
-		if got := mustFloat(t, input["rho"], "input.rho"); got != 1.1 {
-			t.Errorf("input.rho = %v, want 1.1", got)
+		if got := input["seed"]; got != "seed-1" {
+			t.Errorf("input.seed = %v, want seed-1", got)
+		}
+		wantParams := map[string]any{"load": "1.1", "shrink": "0.05"}
+		if got := input["params"]; !reflect.DeepEqual(got, wantParams) {
+			t.Errorf("input.params = %v, want %v", got, wantParams)
+		}
+		for _, key := range []string{"trace_name", "trace_version", "input_seed", "rho", "reference_commit"} {
+			if _, ok := input[key]; ok {
+				t.Errorf("input.%s is in the header, but no field of the input is fixed by the evaluator", key)
+			}
 		}
 		execution, ok := header["execution"].(map[string]any)
 		if !ok {
 			t.Fatalf("header has no execution section: %v", header)
 		}
-		if got := execution["evaluator_commit"]; got != "fake-evaluator-commit" {
-			t.Errorf("execution.evaluator_commit = %v, want fake-evaluator-commit", got)
+		if got := execution["evaluator_version"]; got != "fake-evaluator-version" {
+			t.Errorf("execution.evaluator_version = %v, want fake-evaluator-version", got)
 		}
-		if got := execution["reference_commit"]; got != "reference-commit-abc" {
-			t.Errorf("execution.reference_commit = %v, want reference-commit-abc", got)
+		if got := execution["caller_commit"]; got != "caller-commit-abc" {
+			t.Errorf("execution.caller_commit = %v, want caller-commit-abc", got)
 		}
 		if got := execution["hardware"]; got != "fake-hardware" {
 			t.Errorf("execution.hardware = %v, want fake-hardware", got)
