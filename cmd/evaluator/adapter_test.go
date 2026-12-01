@@ -711,3 +711,83 @@ func TestRun_AScheduleThatBreaksAPodsNodeSelectorFailsWithoutPlacingIt(t *testin
 		t.Errorf("found %d assign_node record(s), want none: the decision that breaks the constraint is not applied", len(assigned))
 	}
 }
+
+// placeOneConstrainedPod runs a custom scheduler that binds the Pod to the only node,
+// after mutateNode and mutatePod have given the node and the Pod their constraints, and
+// returns the exit code and the record.
+func placeOneConstrainedPod(t *testing.T, mutateNode func(*corev1.Node), mutatePod func(*corev1.PodSpec)) (int, *fakeRecordWriter) {
+	t.Helper()
+	w := &fakeRecordWriter{}
+	code := runCustomSchedulerEvaluatorExitCode(t, w, 1, placeOn("only-node"), func(ch chan<- definition.Event) {
+		node := testNode("4", "8Gi")
+		node.GenerateName = ""
+		node.Name = "only-node"
+		mutateNode(node)
+		rs := testReplicaSet("constrained", "1", 0, 10*time.Second)
+		mutatePod(&rs.Spec.Template.Spec)
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
+	})
+	return code, w
+}
+
+func noChange[T any](*T) {}
+
+func TestRun_ATaintThePodDoesNotTolerateKeepsItOffTheNode(t *testing.T) {
+	taint := func(n *corev1.Node) {
+		n.Spec.Taints = []corev1.Taint{{Key: "dedicated", Value: "x", Effect: corev1.TaintEffectNoSchedule}}
+	}
+	code, w := placeOneConstrainedPod(t, taint, noChange[corev1.PodSpec])
+	if code == 0 {
+		t.Errorf("evaluator.Run: exit code 0, want non-zero when the decision places a Pod on a node with a taint it does not tolerate")
+	}
+	if assigned := findTransitions(w.linesCopy(), "assign_node", ""); len(assigned) != 0 {
+		t.Errorf("found %d assign_node record(s), want none", len(assigned))
+	}
+}
+
+func TestRun_ATolerationLetsAPodOntoATaintedNode(t *testing.T) {
+	taint := func(n *corev1.Node) {
+		n.Spec.Taints = []corev1.Taint{{Key: "dedicated", Value: "x", Effect: corev1.TaintEffectNoSchedule}}
+	}
+	tolerate := func(s *corev1.PodSpec) {
+		s.Tolerations = []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "x", Effect: corev1.TaintEffectNoSchedule}}
+	}
+	code, w := placeOneConstrainedPod(t, taint, tolerate)
+	if code != 0 {
+		t.Fatalf("evaluator.Run: exit code %d, want 0 for a Pod that tolerates the taint", code)
+	}
+	if assigned := findTransitions(w.linesCopy(), "assign_node", ""); len(assigned) == 0 {
+		t.Errorf("no assign_node record: the Pod was not placed")
+	}
+}
+
+func TestRun_AnUnschedulableNodeKeepsAPodOff(t *testing.T) {
+	cordon := func(n *corev1.Node) { n.Spec.Unschedulable = true }
+	code, w := placeOneConstrainedPod(t, cordon, noChange[corev1.PodSpec])
+	if code == 0 {
+		t.Errorf("evaluator.Run: exit code 0, want non-zero when the decision places a Pod on an unschedulable node")
+	}
+	if assigned := findTransitions(w.linesCopy(), "assign_node", ""); len(assigned) != 0 {
+		t.Errorf("found %d assign_node record(s), want none", len(assigned))
+	}
+}
+
+func TestRun_ARequiredNodeAffinityTheNodeDoesNotMeetKeepsAPodOff(t *testing.T) {
+	require := func(s *corev1.PodSpec) {
+		s.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+					MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"elsewhere"}}},
+				}},
+			},
+		}}
+	}
+	code, w := placeOneConstrainedPod(t, noChange[corev1.Node], require)
+	if code == 0 {
+		t.Errorf("evaluator.Run: exit code 0, want non-zero when the node does not meet the Pod's required node affinity")
+	}
+	if assigned := findTransitions(w.linesCopy(), "assign_node", ""); len(assigned) != 0 {
+		t.Errorf("found %d assign_node record(s), want none", len(assigned))
+	}
+}
