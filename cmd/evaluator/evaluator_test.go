@@ -75,7 +75,7 @@ func fakeRecordOptions(w *fakeRecordWriter) []ConfigOption {
 		WithRecordWriterFactory(func(RecordRunInfo) (RecordWriter, error) {
 			return w, nil
 		}),
-		WithCommitProvider(func() (string, error) {
+		WithVersionProvider(func() (string, error) {
 			return "fake-evaluator-commit", nil
 		}),
 		WithHardwareInfoProvider(func() (string, error) {

@@ -81,7 +81,7 @@ func New(
 	resourceManager, err := cluster.NewManager(
 		c, metricManager,
 		writerFactory,
-		config.resolvedCommitProvider(),
+		config.resolvedVersionProvider(),
 		config.resolvedHardwareInfoProvider(),
 	)
 	if err != nil {
@@ -151,12 +151,12 @@ type config struct {
 	// external mode, where this record is out of scope. WithConfig requires either it
 	// or a RecordWriterFactory override in internal mode.
 	recordOutputDir string
-	// recordWriterFactory, commitProvider and hardwareInfoProvider are overridable so
+	// recordWriterFactory, versionProvider and hardwareInfoProvider are overridable so
 	// that tests can pass Fakes for where the record is written, the evaluator's own
 	// commit, and the machine's hardware (units/U01.md). Real implementations are used
 	// when a caller does not set them.
 	recordWriterFactory  RecordWriterFactory
-	commitProvider       CommitProvider
+	versionProvider      VersionProvider
 	hardwareInfoProvider HardwareInfoProvider
 }
 
@@ -169,8 +169,8 @@ type RecordWriterFactory = record.WriterFactory
 // RecordRunInfo identifies the run a RecordWriterFactory is opening a writer for.
 type RecordRunInfo = record.RunInfo
 
-// CommitProvider returns the evaluator's own commit, for the transition record's header.
-type CommitProvider = record.CommitProvider
+// VersionProvider returns the evaluator's own version (a commit or a tag name), for the transition record's header.
+type VersionProvider = record.VersionProvider
 
 // HardwareInfoProvider returns a description of the machine running the evaluator,
 // for the transition record's header.
@@ -192,10 +192,10 @@ func WithRecordWriterFactory(fn RecordWriterFactory) ConfigOption {
 	return func(c *config) { c.recordWriterFactory = fn }
 }
 
-// WithCommitProvider overrides how the evaluator's own commit is obtained for the
+// WithVersionProvider overrides how the evaluator's own version is obtained for the
 // transition record's header. Tests use this to pass a Fake (units/U01.md).
-func WithCommitProvider(fn CommitProvider) ConfigOption {
-	return func(c *config) { c.commitProvider = fn }
+func WithVersionProvider(fn VersionProvider) ConfigOption {
+	return func(c *config) { c.versionProvider = fn }
 }
 
 // WithHardwareInfoProvider overrides how the machine's hardware information is
@@ -239,9 +239,9 @@ func (c config) resolvedRecordWriterFactory() (record.WriterFactory, error) {
 	return record.NewFileWriterFactory(c.recordOutputDir), nil
 }
 
-func (c config) resolvedCommitProvider() record.CommitProvider {
-	if c.commitProvider != nil {
-		return c.commitProvider
+func (c config) resolvedVersionProvider() record.VersionProvider {
+	if c.versionProvider != nil {
+		return c.versionProvider
 	}
 	return record.EvaluatorCommit
 }

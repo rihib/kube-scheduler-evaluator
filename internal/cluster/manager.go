@@ -47,7 +47,7 @@ func NewManager(
 	c consts.Consts,
 	metricManager metric.Manager,
 	recordWriterFactory record.WriterFactory,
-	recordCommitProvider record.CommitProvider,
+	recordVersionProvider record.VersionProvider,
 	recordHardwareInfoProvider record.HardwareInfoProvider,
 ) (Manager, error) {
 	m := &manager{
@@ -78,7 +78,7 @@ func NewManager(
 		}
 		return mExt, nil
 	}
-	m.recordManager = record.NewManager(recordWriterFactory, recordCommitProvider, recordHardwareInfoProvider)
+	m.recordManager = record.NewManager(recordWriterFactory, recordVersionProvider, recordHardwareInfoProvider)
 	// The fake API server and the Pod recorder belong to a run, so InitCluster creates
 	// them; until then this manager has none (see resetFakeCluster).
 	return m, nil

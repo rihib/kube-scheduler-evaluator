@@ -129,8 +129,8 @@ type Writer interface {
 // WriterFactory opens the Writer for one run.
 type WriterFactory func(info RunInfo) (Writer, error)
 
-// CommitProvider returns the evaluator's own commit.
-type CommitProvider func() (string, error)
+// VersionProvider returns the evaluator's own version: a commit, or a tag name.
+type VersionProvider func() (string, error)
 
 // HardwareInfoProvider returns a description of the machine running the evaluator.
 type HardwareInfoProvider func() (string, error)
@@ -165,10 +165,10 @@ type Manager interface {
 	Delete(taskID, instanceID string)
 }
 
-func NewManager(writerFactory WriterFactory, commitProvider CommitProvider, hardwareInfoProvider HardwareInfoProvider) Manager {
+func NewManager(writerFactory WriterFactory, versionProvider VersionProvider, hardwareInfoProvider HardwareInfoProvider) Manager {
 	return &manager{
 		writerFactory:        writerFactory,
-		commitProvider:       commitProvider,
+		versionProvider:      versionProvider,
 		hardwareInfoProvider: hardwareInfoProvider,
 	}
 }
@@ -191,7 +191,7 @@ type allocationState struct {
 
 type manager struct {
 	writerFactory        WriterFactory
-	commitProvider       CommitProvider
+	versionProvider      VersionProvider
 	hardwareInfoProvider HardwareInfoProvider
 
 	mu          sync.Mutex
@@ -220,7 +220,7 @@ func (m *manager) BeginRun(ctx context.Context, info RunInfo) error {
 	if err != nil {
 		return fmt.Errorf("record.BeginRun: failed to open writer: %w", err)
 	}
-	evaluatorCommit, err := m.commitProvider()
+	evaluatorCommit, err := m.versionProvider()
 	if err != nil {
 		w.Close()
 		return fmt.Errorf("record.BeginRun: failed to get evaluator commit: %w", err)
