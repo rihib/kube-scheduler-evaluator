@@ -575,32 +575,22 @@ func (m *manager) LengthOfPodsWithDeletedOwner() int {
 	return m.podManager.LengthOfPodsWithDeletedOwner()
 }
 
+// IsAnyPodsRemaining tells whether a Pod that should have ended by the end of the run is
+// still there. A Pod without an execution duration is not one of them: it runs until the
+// scenario deletes it, or until the run ends.
 func (m *manager) IsAnyPodsRemaining() (bool, error) {
-	pendingPods, err := m.podManager.ListPodsByPhase(corev1.PodPending)
-	if err != nil {
-		return false, err
-	}
-	for _, pod := range pendingPods {
-		if !m.podManager.PodHasDeletedOwner(util.ResourceKeyOf(pod)) {
-			return true, nil
+	for _, phase := range []corev1.PodPhase{corev1.PodPending, corev1.PodRunning, corev1.PodUnknown} {
+		pods, err := m.podManager.ListPodsByPhase(phase)
+		if err != nil {
+			return false, err
 		}
-	}
-	runningPods, err := m.podManager.ListPodsByPhase(corev1.PodRunning)
-	if err != nil {
-		return false, err
-	}
-	for _, pod := range runningPods {
-		if !m.podManager.PodHasDeletedOwner(util.ResourceKeyOf(pod)) {
-			return true, nil
-		}
-	}
-	unknownPods, err := m.podManager.ListPodsByPhase(corev1.PodUnknown)
-	if err != nil {
-		return false, err
-	}
-	for _, pod := range unknownPods {
-		if !m.podManager.PodHasDeletedOwner(util.ResourceKeyOf(pod)) {
-			return true, nil
+		for _, pod := range pods {
+			if !m.podManager.HasExecutionDuration(pod) {
+				continue
+			}
+			if !m.podManager.PodHasDeletedOwner(util.ResourceKeyOf(pod)) {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

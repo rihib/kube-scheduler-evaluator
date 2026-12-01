@@ -32,6 +32,10 @@ type PodManager interface {
 	PodHasDeletedOwner(*util.ResourceKey) bool
 	LengthOfPodsWithDeletedOwner() int
 	IsAnyScheduledAtRemaining(ctx context.Context) bool
+	// HasExecutionDuration tells whether the Pod ends by itself once its execution
+	// duration has elapsed, as opposed to running until the scenario deletes it or the run
+	// ends.
+	HasExecutionDuration(*corev1.Pod) bool
 	// IndexedPods returns every Pod currently in the informer cache (units/U04.md: used
 	// to tell whether the cache has caught up with the fake API server, once the custom
 	// scheduler port has applied its decisions).
@@ -254,6 +258,9 @@ func (pm *podManager) DeletionCandidatesOf(
 			)
 			continue
 		}
+		if !pm.HasExecutionDuration(pod) {
+			continue
+		}
 		deletionTime, err := pm.deletionTimeOf(pod)
 		if err != nil {
 			errs = append(errs, err)
@@ -343,16 +350,16 @@ func (pm *podManager) deletionTimeOf(pod *corev1.Pod) (time.Time, error) {
 	return deletionTime, nil
 }
 
+func (pm *podManager) HasExecutionDuration(pod *corev1.Pod) bool {
+	_, ok := pod.GetAnnotations()[definition.ExecutionDurationAnnotationKey(pm.consts.UserID())]
+	return ok
+}
+
+// podExecutionDurationOf returns the Pod's execution duration. It must only be called for
+// a Pod that HasExecutionDuration.
 func (pm *podManager) podExecutionDurationOf(pod *corev1.Pod) (time.Duration, error) {
-	annotations := pod.GetAnnotations()
-	if annotations == nil {
-		return 0, fmt.Errorf("pod.getPodExecutionDuration: pod %q has no annotations", pod.Name)
-	}
 	annotationKey := definition.ExecutionDurationAnnotationKey(pm.consts.UserID())
-	val, ok := annotations[annotationKey]
-	if !ok {
-		return 0, fmt.Errorf("pod.getPodExecutionDuration: pod %q has no annotation %q", pod.Name, annotationKey)
-	}
+	val := pod.GetAnnotations()[annotationKey]
 	duration, err := time.ParseDuration(val)
 	if err != nil {
 		return 0, fmt.Errorf("pod.getPodExecutionDuration: pod %q: invalid executionDuration annotation: %v", pod.Name, err)
@@ -398,11 +405,25 @@ func (pm *podManager) IsAnyScheduledAtRemaining(ctx context.Context) bool {
 			)
 			continue
 		}
+		if pm.runsUntilDeleted(resourceKey) {
+			continue
+		}
 		if !pm.PodHasDeletedOwner(resourceKey) {
 			return true
 		}
 	}
 	return false
+}
+
+// runsUntilDeleted tells whether the Pod named by key is in the informer cache and has no
+// execution duration, so that it may still be running when the run ends.
+func (pm *podManager) runsUntilDeleted(key *util.ResourceKey) bool {
+	obj, exists, err := pm.podIndexer.GetByKey(key.NamespacedName.String())
+	if err != nil || !exists {
+		return false
+	}
+	pod, ok := obj.(*corev1.Pod)
+	return ok && !pm.HasExecutionDuration(pod)
 }
 
 type scheduledAtMapper struct {
