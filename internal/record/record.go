@@ -158,7 +158,7 @@ type Manager interface {
 	// Recreate records a new instance of a task whose previous instance ended in failed or deleted.
 	Recreate(taskID, instanceID string)
 	// Bind records assign_node and start together, because internal execution mode places and starts
-	// an instance in the same binding operation (units/U01.md).
+	// an instance in the same binding operation.
 	Bind(taskID, instanceID, nodeID string, allocated map[string]string)
 	// Complete records an instance's completion. It does not revert assigned_node (research.md 11.1.2).
 	Complete(taskID, instanceID string)
@@ -396,8 +396,8 @@ func (m *manager) Bind(taskID, instanceID, nodeID string, allocated map[string]s
 }
 
 // dropUnregisteredCapacity drops any key allocated names that nodeID's
-// resource_capacity (register_node) does not have (e.g. a GPU index beyond the node's
-// registered GPU count), so that the aggregation cannot count usage of capacity the
+// resource_capacity (register_node) does not have (e.g. a key past the number of keys the
+// node registered), so that the aggregation cannot count usage of capacity the
 // node was never registered as having. Each dropped key is logged, and the first one is
 // held in dropErr for EndRun to report: a record missing an allocation the instance
 // really held is an incomplete record, so the run must fail rather than hand the

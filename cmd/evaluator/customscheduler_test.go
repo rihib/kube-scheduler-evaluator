@@ -2,7 +2,6 @@ package evaluator
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,10 +12,9 @@ import (
 )
 
 // firstFitScheduler is a definition.Scheduler that places every pending Pod it can, on
-// the first node (in name order) that definition.Apply accepts, choosing for a Pod that
-// asks for devices the lowest-numbered keys with enough free share. It is deterministic
-// and holds no state of its own, so the same value can be reused across calls within a
-// run. It knows the annotation adapter's detail (a list of shares) and keys ("gpu-<n>").
+// the first node (in name order) that definition.Apply accepts. It is deterministic and
+// holds no state of its own, so the same value can be reused across calls within a run.
+// It allocates nothing of an adapter's keys; adapterFirstFit does.
 type firstFitScheduler struct{}
 
 func newFirstFitScheduler() (definition.Scheduler, error) { return firstFitScheduler{}, nil }
@@ -26,11 +24,7 @@ func (firstFitScheduler) Schedule(_ context.Context, s definition.ClusterState) 
 	state := s
 	for _, p := range s.Pending {
 		for _, n := range state.Nodes {
-			allocation, ok := chooseDevices(n, p)
-			if !ok {
-				continue
-			}
-			bind := definition.Bind{Pod: p.Key, Node: n.Name, Allocation: allocation}
+			bind := definition.Bind{Pod: p.Key, Node: n.Name}
 			next, err := definition.Apply(state, bind)
 			if err != nil {
 				continue
@@ -43,45 +37,8 @@ func (firstFitScheduler) Schedule(_ context.Context, s definition.ClusterState) 
 	return out, nil
 }
 
-// chooseDevices picks, for each share p's "gpu" request detail lists, the lowest-numbered
-// "gpu-<n>" key of n with at least that much free. It returns ok=false if n cannot
-// supply them.
-func chooseDevices(n definition.Node, p definition.PendingPod) (definition.Resources, bool) {
-	detail, asks := p.Details["gpu"]
-	if !asks {
-		return definition.Resources{}, true
-	}
-	var shares []string
-	if err := detail.Decode(&shares); err != nil {
-		return definition.Resources{}, false
-	}
-	free := n.Free.Map()
-	chosen := map[string]int64{}
-	for _, share := range shares {
-		want, err := strconv.ParseInt(share, 10, 64)
-		if err != nil {
-			return definition.Resources{}, false
-		}
-		picked := false
-		for _, name := range n.Free.Names() {
-			if !strings.HasPrefix(name, "gpu-") || free[name] < want {
-				continue
-			}
-			free[name] -= want
-			chosen[name] += want
-			picked = true
-			break
-		}
-		if !picked {
-			return definition.Resources{}, false
-		}
-	}
-	return definition.NewResources(chosen), true
-}
-
 // invalidNodeScheduler is a definition.Scheduler that, whenever a Pod is pending, binds
-// it to a node name that does not exist. It stands in for a buggy scheduler
-// (units/U04.md "スケジューラが誤った決定を返したとき").
+// it to a node name that does not exist. It stands in for a buggy scheduler.
 type invalidNodeScheduler struct{}
 
 func newInvalidNodeScheduler() (definition.Scheduler, error) { return invalidNodeScheduler{}, nil }
@@ -94,7 +51,7 @@ func (invalidNodeScheduler) Schedule(_ context.Context, s definition.ClusterStat
 }
 
 // runCustomSchedulerEvaluatorExitCode runs the scenario with newScheduler instead of
-// kube-scheduler (units/U04.md), returning the exit code of the run.
+// kube-scheduler, returning the exit code of the run.
 func runCustomSchedulerEvaluatorExitCode(
 	t *testing.T, w *fakeRecordWriter, iteration int,
 	newScheduler func() (definition.Scheduler, error),
@@ -120,8 +77,8 @@ func runCustomSchedulerEvaluator(
 }
 
 // TestRun_CustomScheduler_RecordsSchedulerKindAsCustom covers the record's header
-// (units/U04.md "記録の先頭に、どちらで動かしたか（scheduler.kind）が書かれる"): a run
-// with the new entry point must record "custom", not "kube-scheduler".
+// (scheduler.kind): a run with a custom scheduler must record "custom", not
+// "kube-scheduler".
 func TestRun_CustomScheduler_RecordsSchedulerKindAsCustom(t *testing.T) {
 	lines := runCustomSchedulerEvaluator(t, newFirstFitScheduler, func(ch chan<- definition.Event) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
@@ -193,9 +150,8 @@ func TestRun_CustomScheduler_NormalLifecycle(t *testing.T) {
 	}
 }
 
-// TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision covers
-// units/U04.md "返された決定は...1 つでも通らなければ、何も反映せず、実行を失敗させる":
-// a scheduler that binds a Pod to a node that does not exist must fail the run, and
+// TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision covers a failed
+// decision: a scheduler that binds a Pod to a node that does not exist must fail the run, and
 // leave no assign_node record for that Pod.
 func TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision(t *testing.T) {
 	w := &fakeRecordWriter{}
@@ -269,8 +225,8 @@ func (f schedulerFunc) Schedule(ctx context.Context, s definition.ClusterState) 
 	return f(ctx, s)
 }
 
-// TestRun_CustomScheduler_CreatesANewSchedulerPerRun covers units/U04.md "実行ごとに呼
-// んで作り直すので、前の実行の状態は残らない": newScheduler must be called once for each
+// TestRun_CustomScheduler_CreatesANewSchedulerPerRun covers a scheduler that keeps
+// no state from a previous run: newScheduler must be called once for each
 // of the scenario's iterations, not once for the whole evaluator run.
 func TestRun_CustomScheduler_CreatesANewSchedulerPerRun(t *testing.T) {
 	newCalls := 0
@@ -295,7 +251,7 @@ func TestRun_CustomScheduler_CreatesANewSchedulerPerRun(t *testing.T) {
 }
 
 // TestRun_CustomScheduler_PodWithoutRoomStaysPendingUntilRoomFrees covers
-// units/U04.md "置けない Pod は、待機のまま残る": on a node with room for only one of two
+// a Pod that cannot be placed stays pending: on a node with room for only one of two
 // Pods, the second must stay pending (no assign_node yet) while the first runs, and only
 // get placed once the first completes and frees the node — observable in the record as
 // the second Pod's assign_node coming after the first Pod's complete.
@@ -350,8 +306,7 @@ func pendingPodNamed(s definition.ClusterState, prefix string) (definition.Pendi
 // mixedValidityScheduler waits until both goodPrefix's and badPrefix's Pod are pending,
 // then returns one call binding goodPrefix's Pod correctly to node and badPrefix's Pod
 // to a node that does not exist — a single Schedule call mixing one valid and one
-// invalid decision (units/U04.md "返された決定は...1 つでも通らなければ、何も反映せ
-// ず、実行を失敗させる").
+// invalid decision.
 type mixedValidityScheduler struct{ node, goodPrefix, badPrefix string }
 
 func newMixedValidityScheduler(node, goodPrefix, badPrefix string) func() (definition.Scheduler, error) {
@@ -373,7 +328,7 @@ func (s mixedValidityScheduler) Schedule(_ context.Context, state definition.Clu
 }
 
 // TestRun_CustomScheduler_FailsWithoutReflectingAnythingWhenOneOfSeveralDecisionsIsInvalid
-// covers units/U04.md "1 つでも通らなければ、何も反映せず、実行を失敗させる" for a call
+// covers a failed decision for a call
 // that mixes a valid decision with an invalid one: the valid one must not be reflected
 // either, unlike a partial-apply implementation that would have bound the good Pod
 // before discovering the bad one.
@@ -511,9 +466,9 @@ func nodeNamed(s definition.ClusterState, name string) (definition.Node, bool) {
 }
 
 // TestRun_CustomScheduler_ClusterStateCarriesCorrectPendingAndCompletedValues covers
-// units/U04.md ClusterState's Pending[].Request and Completed[] actually carrying
-// correct values, not just existing: a Scheduler that depended on them (as Tetris does)
-// would receive wrong data silently otherwise.
+// ClusterState's Pending[].Request and Completed[] actually carrying correct values,
+// not just existing: a Scheduler that depended on them would receive wrong data
+// silently otherwise.
 func TestRun_CustomScheduler_ClusterStateCarriesCorrectPendingAndCompletedValues(t *testing.T) {
 	var states []definition.ClusterState
 	newScheduler := func() (definition.Scheduler, error) {

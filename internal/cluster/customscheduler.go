@@ -279,8 +279,7 @@ func (m *manager) nodeOf(n *corev1.Node, boundPods []*corev1.Pod) (definition.No
 }
 
 // waitForInformerCaughtUp polls until the informer cache's Pods match apiPods exactly by
-// namespace/name and ResourceVersion (units/U04.md "informer の cache が fake の API
-// server に追いついたことで判定する"), the same poll shape as schedulerStateOf uses for
+// namespace/name and ResourceVersion, the same poll shape as schedulerStateOf uses for
 // the kube-scheduler path.
 func (m *manager) waitForInformerCaughtUp(ctx context.Context, apiPods []corev1.Pod) error {
 	interval := schedulerPollMinInterval

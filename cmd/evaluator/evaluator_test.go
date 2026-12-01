@@ -21,8 +21,8 @@ import (
 
 const testUserID = "tester"
 
-// fakeRecordWriter is the Fake writer used by the unit tests below (units/U01.md:
-// "記録の書き出し先...は、evaluator を作るときに外から渡せるようにする...テストで Fake を渡すため").
+// fakeRecordWriter is the Fake writer used by the unit tests below (a record's destination is
+// passed in when the evaluator is built, so that tests can pass a Fake).
 // It keeps the written lines as parsed JSON objects, in order, instead of writing a file.
 //
 // failFromLine, when positive, makes WriteLine fail from that line onwards (1 is the
@@ -66,7 +66,7 @@ func (w *fakeRecordWriter) linesCopy() []map[string]any {
 }
 
 // fakeRecordOptions returns the config options carrying Fakes for the record's writer,
-// the evaluator commit and the hardware info (units/U01.md). Every run of the scenario
+// the evaluator commit and the hardware info. Every run of the scenario
 // is handed the same writer, so that a scenario with more than one iteration leaves the
 // lines of all of its runs in one place, each run starting with its own header line.
 func fakeRecordOptions(w *fakeRecordWriter) []ConfigOption {
@@ -106,7 +106,7 @@ func testNode(cpu, mem string) *corev1.Node {
 	return node
 }
 
-// testReplicaSet builds a one-Pod ReplicaSet (one task, units/U01.md), with the
+// testReplicaSet builds a one-Pod ReplicaSet (one task), with the
 // annotations the evaluator needs to decide when the Pod's execution ends.
 func testReplicaSet(namePrefix, podCPU string, priority int32, executionDuration time.Duration) *appsv1.ReplicaSet {
 	podLabels := map[string]string{"app": namePrefix}
@@ -404,8 +404,7 @@ func TestRun_NormalLifecycle(t *testing.T) {
 		}
 
 		// assign_node and start record at the same virtual time, because internal
-		// execution mode places and starts an instance in the same binding operation
-		// (units/U01.md).
+		// execution mode places and starts an instance in the same binding operation.
 		assignTime, _ := assignRecords[0]["time"].(string)
 		if assignTime == "" {
 			t.Fatalf("assign_node record has no time: %v", assignRecords[0])
@@ -472,7 +471,7 @@ func TestRun_NormalLifecycle(t *testing.T) {
 		if !ok || limit["cpu"] != "1" {
 			t.Errorf("task_immutable.resource_limit.cpu = %v, want 1", imm["resource_limit"])
 		}
-		// One openb row is one job holding exactly one task (units/U01.md), so the job
+		// A ReplicaSet is one job holding exactly one task, so the job
 		// is identified by the task itself.
 		if imm["job_id"] != withImmutable["task_id"] {
 			t.Errorf("task_immutable.job_id = %v, want the task's own id %v", imm["job_id"], withImmutable["task_id"])
@@ -545,7 +544,7 @@ func TestRun_PreemptionCausesDeleteAndRecreate(t *testing.T) {
 		t.Errorf("preempted instance %s should not also have a complete record: %v", preemptedInstanceID, completeRecords)
 	}
 
-	// delete must revert assigned_node (the opposite of complete, units/U01.md): the
+	// delete must revert assigned_node (the opposite of complete): the
 	// preempted instance was bound to a node before it was deleted.
 	deleteAssignedNodeChanges := findTransitions(lines, "delete", preemptedInstanceID)
 	foundAssignedNodeRevert := false
@@ -585,7 +584,7 @@ func TestRun_PreemptionCausesDeleteAndRecreate(t *testing.T) {
 // TestRun_FailsWhenTheRecordWriterFails covers a writer that stops accepting lines in
 // the middle of a run (a full disk, say): the run must report failure, because a record
 // missing some of its transitions is not a record of the run that happened, and the
-// aggregation that reads it later cannot tell the difference (units/U01.md).
+// aggregation that reads it later cannot tell the difference.
 func TestRun_FailsWhenTheRecordWriterFails(t *testing.T) {
 	// Fail from the first transition line, keeping the header line written, so the run
 	// gets as far as producing transitions before the writer starts refusing them.
@@ -621,7 +620,7 @@ func splitRuns(lines []map[string]any) [][]map[string]any {
 }
 
 // TestRun_EachIterationRecordsItsOwnRun covers a scenario run twice in one process
-// (units/U01.md: one record per run). Each run starts from an empty cluster, so each
+// (one record per run). Each run starts from an empty cluster, so each
 // run's record carries the whole of the cluster's state at the start of its own
 // observation period: the Node is registered again, and the Pod's lifecycle is recorded
 // again from create_task to complete.
@@ -759,7 +758,7 @@ func TestRun_InitContainerCountsTowardThePodsRequest(t *testing.T) {
 
 // TestNew_RequiresAPlaceToWriteTheRecordInInternalMode covers New refusing a config
 // that says nothing about where the transition record goes. Internal execution mode
-// always writes one (units/U01.md), so the failure belongs at construction, with the
+// always writes one, so the failure belongs at construction, with the
 // option to set, rather than at the first write of the first run.
 func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError)
@@ -776,8 +775,7 @@ func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 	}
 }
 
-// TestNew_RefusesACustomSchedulerInExternalMode covers units/U04.md "外部実行モードは、
-// この口の対象にしない": external mode's real cluster runs its own real kube-scheduler, so
+// TestNew_RefusesACustomSchedulerInExternalMode covers external mode: its real cluster runs its own real kube-scheduler, so
 // a scenario asking for a Scheduler of its own must be refused rather than run as if the
 // real kube-scheduler's placements were that Scheduler's result. Like
 // TestNew_RequiresAPlaceToWriteTheRecordInInternalMode, the refusal belongs at
@@ -785,7 +783,7 @@ func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 // up, so a later refusal would demand a reachable cluster first.
 func TestNew_RefusesACustomSchedulerInExternalMode(t *testing.T) {
 	// External mode's own config is only validated as strings (consts.NewConstsExternalMode
-	// parses them, touching neither the file nor the cluster), so these stand-in values
+	// parses them, touching neither the file nor the cluster), so these placeholder values
 	// carry the config as far as this refusal.
 	cfg := WithConfig(testUserID, "/nonexistent/kubeconfig", "/registry", "http://127.0.0.1:2379", true, slog.LevelError)
 	eval, err := New(
@@ -799,7 +797,7 @@ func TestNew_RefusesACustomSchedulerInExternalMode(t *testing.T) {
 }
 
 // TestRun_RecordsThePodsPriorityAndNodeSelector covers the rest of the task's immutable
-// state (units/U01.md): the Pod's priority, and its node selector as the task's
+// state: the Pod's priority, and its node selector as the task's
 // placement_constraint (research.md section 10.2).
 func TestRun_RecordsThePodsPriorityAndNodeSelector(t *testing.T) {
 	lines := runEvaluator(t, func(ch chan<- definition.Event) {

@@ -38,8 +38,8 @@ import (
 // dropping it for every other listener. With every ResourceVersion left at "",
 // OnUpdate's comparison is always equal, so every Update looks like a resync, and a
 // listener not due for resync (such as a scheduler event handler, soon after it
-// registers, until its own resync period elapses) never sees it. A run on the openb
-// scale (around 5800 Pods) runs long enough to cross that window, so a Pod's bind
+// registers, until its own resync period elapses) never sees it. A run at a scale
+// of around 5800 Pods runs long enough to cross that window, so a Pod's bind
 // update is silently dropped, the Pod stays "assumed" in the scheduler cache forever,
 // and the run times out waiting for the scheduler to stabilize. A run that finishes
 // before the window never hits it, which is why this stayed unnoticed below that scale.
@@ -210,7 +210,7 @@ func prependNodeRecordReactor(client *fakeclientset.Clientset, recordManager rec
 }
 
 // attributeOf returns the node's node_attribute (research.md section 10.5),
-// mapped from the node's labels (units/U01.md).
+// mapped from the node's labels.
 func attributeOf(node *corev1.Node) map[string]string {
 	attribute := make(map[string]string, len(node.Labels))
 	for k, v := range node.Labels {

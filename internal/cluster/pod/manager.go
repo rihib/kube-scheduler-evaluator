@@ -36,7 +36,7 @@ type PodManager interface {
 	// duration has elapsed, as opposed to running until the scenario deletes it or the run
 	// ends.
 	HasExecutionDuration(*corev1.Pod) bool
-	// IndexedPods returns every Pod currently in the informer cache (units/U04.md: used
+	// IndexedPods returns every Pod currently in the informer cache (used
 	// to tell whether the cache has caught up with the fake API server, once the custom
 	// scheduler port has applied its decisions).
 	IndexedPods() ([]*corev1.Pod, error)
