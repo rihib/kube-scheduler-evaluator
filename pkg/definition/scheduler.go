@@ -3,30 +3,34 @@ package definition
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // Scheduler is the port evaluator uses to place Pods with something other than
-// kube-scheduler (units/U04.md). New is called once at the start of each run (each
-// Scenario iteration), through CustomSchedulerSpec.New, so a Scheduler's own state never
-// carries over from the previous run.
+// kube-scheduler. New is called once at the start of each run (each Scenario
+// iteration), through CustomSchedulerSpec.New, so a Scheduler's own state never carries
+// over from the previous run.
 type Scheduler interface {
 	// Schedule decides what to do with the Pending Pods of s, given the cluster's state
-	// as of one event (units/U04.md "呼ぶ時機"). The caller validates every returned
-	// Decision against the same state it handed to Schedule, and applies none of them if
-	// any one does not pass (units/U04.md "検証").
+	// as of one event. The caller validates the returned Decisions by applying them in
+	// order to the same state it handed to Schedule with Apply, and applies none of them
+	// if any one does not pass.
 	Schedule(ctx context.Context, s ClusterState) ([]Decision, error)
 }
 
-// ClusterState is one snapshot of the cluster, as of one event. It belongs only to the
-// call it was built for: nothing a Scheduler does to the values in it is read back by
-// the caller, and the caller does not update it after handing it to Schedule.
+// ClusterState is one snapshot of the cluster, as of one event. It is an immutable
+// value: nothing in it is changed after it is built, and Apply returns a new one instead
+// of changing it. Schedulers must treat the slices and maps in it as read-only too.
 type ClusterState struct {
 	Now       time.Time      // the current virtual time
 	Pending   []PendingPod   // Pods waiting to be placed, in submission order
 	Nodes     []Node         // in name order
 	Completed []CompletedPod // this run's completions so far, in completion order (never a Pod the scenario deleted)
+	// Adapters are the adapters of the run. Apply asks them whether an allocation
+	// satisfies a Pod's request detail.
+	Adapters []Adapter
 }
 
 // PodKey identifies a Pod by its namespace and name.
@@ -37,134 +41,93 @@ type PodKey struct {
 
 // PendingPod is a Pod waiting to be placed.
 type PendingPod struct {
-	Key     PodKey
-	Request Request
-}
-
-// Request is a Pod's resource request. It is a comparable value (units/U04.md: "要求の
-// 形は比較できる値にする"), so a Scheduler can tell whether two requests have the same
-// shape with ==.
-type Request struct {
-	MilliCPU    int64
-	MemoryBytes int64
-	GPUMilli    int64 // the share of one GPU this Pod asks for (1-1000); 0 if it asks for no GPU
-	GPUCount    int   // the number of GPUs it asks for; 0 if it asks for no GPU
-}
-
-// Resources is a quantity of CPU, memory and GPU.
-type Resources struct {
-	MilliCPU    int64
-	MemoryBytes int64
-	GPUMilli    int64 // summed over every GPU of the node
+	Key PodKey
+	// Request is what the Pod asks for of the resources Kubernetes itself knows
+	// (resourcehelper.PodRequests), without the resources an adapter takes over.
+	Request Resources
+	// Details are the request details the adapters read from the Pod, keyed by the
+	// adapter's Kind. An adapter that read nothing has no entry. A RequestDetail is
+	// comparable, so a scheduler can tell whether two Pods ask for the same shape.
+	Details map[string]RequestDetail
+	// NodeSelector, NodeAffinity and Tolerations are the Pod's constraints that one
+	// node alone decides. Apply checks them the way kube-scheduler's NodeAffinity,
+	// TaintToleration and NodeUnschedulable plugins do.
+	NodeSelector map[string]string
+	NodeAffinity *corev1.NodeAffinity
+	Tolerations  []corev1.Toleration
 }
 
 // Node is one node's capacity and free resources, as of the ClusterState's snapshot.
 type Node struct {
-	Name     string
+	Name string
+	// Capacity is the node's allocatable resources, plus the keys the adapters read
+	// from the node (the keys of one adapter are listed in KeyKinds).
 	Capacity Resources
 	Free     Resources
-	FreePods int   // how many more Pods this node can hold
-	GPUs     []GPU // in index order
-}
+	FreePods int // how many more Pods this node can hold
 
-// GPU is the free share of one GPU slot of a Node.
-type GPU struct {
-	Index     int
-	FreeMilli int64 // out of 1000 (decisions.md: "1 枚の容量は 1000 milli とする")
+	Labels        map[string]string
+	Taints        []corev1.Taint
+	Unschedulable bool
+
+	// KeyKinds maps each adapter key of the node to the Kind of the adapter that
+	// reads it. A Bind's Allocation may only name these keys.
+	KeyKinds map[string]string
 }
 
 // CompletedPod is a Pod this run has completed (its execution duration elapsed), never
 // one the scenario deleted.
 type CompletedPod struct {
-	Request    Request
+	Request    Resources
+	Details    map[string]RequestDetail
 	StartedAt  time.Time
 	FinishedAt time.Time
 }
 
-// Decision is a closed sum type of what a Scheduler can decide (units/U04.md: "決定は和
-// 型にする"). Today it has one variant, Bind; preemption and time-scheduled decisions
-// are out of scope (decisions.md "Out of Scope") and would add variants later.
+// NewNode returns a Node with nothing placed on it: Free equals capacity.
+func NewNode(name string, capacity Resources, freePods int, keyKinds map[string]string) Node {
+	return Node{}
+}
+
+// NewClusterState returns a ClusterState of the given adapters, nodes (in name order) and
+// pending Pods (in submission order), at virtual time zero with nothing completed.
+func NewClusterState(adapters []Adapter, nodes []Node, pending []PendingPod) ClusterState {
+	return ClusterState{}
+}
+
+// Decision is a closed sum type of what a Scheduler can decide. Today it has one
+// variant, Bind; preemption and time-scheduled decisions would add variants, and a
+// branch to Apply.
 type Decision interface {
 	isDecision()
 }
 
-// Bind places Pod on Node, at the GPUs named by GPUIndexes (empty if Pod asks for no GPU).
+// Bind places Pod on Node. Allocation says which adapter keys of the node the Pod takes
+// and how much of each (empty if no adapter reads a request from the Pod).
 type Bind struct {
 	Pod        PodKey
 	Node       string
-	GPUIndexes []int
+	Allocation Resources
 }
 
 func (Bind) isDecision() {}
 
 var (
-	// ErrDoesNotFit is the error Place returns when r does not fit in n's free resources.
-	ErrDoesNotFit = errors.New("definition: the request does not fit on the node")
-	// ErrInvalidGPUIndexes is the error Place returns when gpuIndexes does not match r's
-	// GPU request, or names a GPU index the node does not have.
-	ErrInvalidGPUIndexes = errors.New("definition: the GPU indexes do not match the request")
+	// ErrDoesNotFit is the error Apply returns when the Pod cannot be placed on the
+	// node (not enough free resources or Pod slots, or a placement constraint the node
+	// does not meet) although another node might take it.
+	ErrDoesNotFit = errors.New("definition: the pod does not fit on the node")
+	// ErrInvalidDecision is the error Apply returns when the decision itself is wrong:
+	// it names a Pod that is not pending or a node that does not exist, an allocation
+	// of a key the node does not have, or an allocation that does not satisfy the
+	// Pod's request.
+	ErrInvalidDecision = errors.New("definition: the decision is invalid")
 )
 
-// Place returns the Node that results from placing r at gpuIndexes on n, or an error if
-// it does not fit. n itself is unchanged: Place is a pure function, so that a
-// Scheduler's own placement decisions and the caller's validation of them
-// (units/U04.md "検証") always agree about what fits, because they call this same
-// function.
-//
-// gpuIndexes must be empty when r.GPUCount is 0, and must otherwise name exactly
-// r.GPUCount distinct GPUs that exist on n, each with at least r.GPUMilli free. Which
-// GPUs to choose is a scheduling decision Place does not make.
-func (n Node) Place(r Request, gpuIndexes []int) (Node, error) {
-	if r.MilliCPU > n.Free.MilliCPU || r.MemoryBytes > n.Free.MemoryBytes {
-		return Node{}, fmt.Errorf("definition.Node.Place: %w", ErrDoesNotFit)
-	}
-	if n.FreePods < 1 {
-		return Node{}, fmt.Errorf("definition.Node.Place: %w: node %q has no free pod slots", ErrDoesNotFit, n.Name)
-	}
-	if r.GPUCount == 0 {
-		if len(gpuIndexes) != 0 {
-			return Node{}, fmt.Errorf("definition.Node.Place: %w: request asks for no GPU but gpuIndexes is %v", ErrInvalidGPUIndexes, gpuIndexes)
-		}
-		return n.placeCPUMemoryPods(r), nil
-	}
-	if len(gpuIndexes) != r.GPUCount {
-		return Node{}, fmt.Errorf("definition.Node.Place: %w: request asks for %d GPUs but gpuIndexes is %v", ErrInvalidGPUIndexes, r.GPUCount, gpuIndexes)
-	}
-
-	gpuPositionByIndex := make(map[int]int, len(n.GPUs))
-	for i, g := range n.GPUs {
-		gpuPositionByIndex[g.Index] = i
-	}
-	newGPUs := append([]GPU(nil), n.GPUs...)
-	seen := make(map[int]bool, len(gpuIndexes))
-	for _, idx := range gpuIndexes {
-		if seen[idx] {
-			return Node{}, fmt.Errorf("definition.Node.Place: %w: GPU %d named more than once in %v", ErrInvalidGPUIndexes, idx, gpuIndexes)
-		}
-		seen[idx] = true
-		pos, ok := gpuPositionByIndex[idx]
-		if !ok {
-			return Node{}, fmt.Errorf("definition.Node.Place: %w: node %q has no GPU %d", ErrInvalidGPUIndexes, n.Name, idx)
-		}
-		if newGPUs[pos].FreeMilli < r.GPUMilli {
-			return Node{}, fmt.Errorf("definition.Node.Place: %w: GPU %d on node %q has %d free, request needs %d", ErrDoesNotFit, idx, n.Name, newGPUs[pos].FreeMilli, r.GPUMilli)
-		}
-		newGPUs[pos].FreeMilli -= r.GPUMilli
-	}
-
-	out := n.placeCPUMemoryPods(r)
-	out.GPUs = newGPUs
-	out.Free.GPUMilli -= r.GPUMilli * int64(len(gpuIndexes))
-	return out, nil
-}
-
-// placeCPUMemoryPods applies r's CPU, memory and pod-count effect to n, leaving GPUs and
-// Free.GPUMilli for the caller to set (Place's GPU branch overwrites them; the no-GPU
-// branch leaves them as n's own, since nothing changed).
-func (n Node) placeCPUMemoryPods(r Request) Node {
-	out := n
-	out.Free.MilliCPU -= r.MilliCPU
-	out.Free.MemoryBytes -= r.MemoryBytes
-	out.FreePods--
-	return out
+// Apply returns the state that results from applying d to s, or an error if it cannot
+// be applied. s itself is unchanged: Apply is a pure function, so that a Scheduler's
+// own checks of what fits and the caller's validation of its decisions always agree,
+// because both call this same function.
+func Apply(s ClusterState, d Decision) (ClusterState, error) {
+	return ClusterState{}, nil
 }
