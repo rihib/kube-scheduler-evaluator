@@ -51,7 +51,7 @@ type Recorder struct {
 	heldAllocations    map[string]heldAllocation // pod key -> the allocation the Pod holds on its node, until it is deleted
 	nodeUsed           map[string]definition.Resources
 	collectCompletions bool                      // whether to build up completedPods (true only for a CustomSchedulerSpec run, cluster.manager.resetFakeCluster)
-	completedPods      []definition.CompletedPod // this run's completions so far, in completion order (units/U04.md ClusterState.Completed)
+	completedPods      []definition.CompletedPod // this run's completions so far, in completion order
 	completionErr      error                     // the first error recordCompletion held, if any
 }
 
@@ -363,7 +363,7 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	ctx := r.logContext()
 	key := util.ResourceKeyOf(pod)
 	// Read scheduledAt before deleting it from the map: a real completion needs it below
-	// as the CompletedPod's StartedAt (units/U04.md ClusterState.Completed).
+	// as the CompletedPod's StartedAt.
 	scheduledAt, hadScheduledAt := r.scheduledAtMap.get(key)
 	if exist := r.scheduledAtMap.delete(key); !exist {
 		slog.WarnContext(ctx, "pod.Recorder.PodDeleted: pod not found in scheduledAtMap", "pod", key)
@@ -399,8 +399,7 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	}
 }
 
-// recordCompletion appends pod to this run's completed Pods (units/U04.md
-// ClusterState.Completed). Both failure cases below are a Recorder invariant broken
+// recordCompletion appends pod to this run's completed Pods. Both failure cases below are a Recorder invariant broken
 // (a Pod marked complete with no recorded scheduledAt, or an allocation this port
 // cannot read), not a possibility a well-formed run can hit, so the first one holds the
 // run's completionErr for Err to report at StopCluster (the same "hold the first
@@ -434,7 +433,7 @@ func (r *Recorder) setCompletionErr(err error) {
 }
 
 // CompletedPods returns this run's completions so far, in completion order
-// (units/U04.md ClusterState.Completed). The caller must not mutate the returned slice.
+// The caller must not mutate the returned slice.
 func (r *Recorder) CompletedPods() []definition.CompletedPod {
 	r.mu.Lock()
 	defer r.mu.Unlock()

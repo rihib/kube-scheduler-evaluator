@@ -142,13 +142,12 @@ type manager struct {
 	schedulerWg      sync.WaitGroup
 	eventBroadcaster events.EventBroadcasterAdapter // internal mode, KubeSchedulerSpec only
 	handlerTracker   *handlerTracker                // internal mode, KubeSchedulerSpec only
-	customScheduler  definition.Scheduler           // internal mode, CustomSchedulerSpec only (units/U04.md)
+	customScheduler  definition.Scheduler           // internal mode, CustomSchedulerSpec only
 }
 
-// schedulerKindOf names which scheduler spec runs a run (units/U04.md: written to the
-// record's header as scheduler.kind). It is derived from the spec, not supplied by the
-// caller, so it cannot disagree with which scheduler InitCluster actually starts
-// (units/U04.md "どちらで動かしたかは、evaluator が...記録の先頭に書く").
+// schedulerKindOf names which scheduler spec runs a run (written to the record's header
+// as scheduler.kind). It is derived from the spec, not supplied by the caller, so it
+// cannot disagree with which scheduler InitCluster actually starts.
 func schedulerKindOf(spec definition.SchedulerSpec) (string, error) {
 	switch spec.(type) {
 	case definition.KubeSchedulerSpec:
@@ -389,7 +388,7 @@ const (
 // the scheduler does not always send one: kube-scheduler does not patch a Pod that stays
 // unschedulable with the same condition.
 //
-// In internal mode with a CustomSchedulerSpec (m.customScheduler != nil, units/U04.md),
+// In internal mode with a CustomSchedulerSpec (m.customScheduler != nil),
 // it instead calls the custom scheduler exactly once and applies its decisions, then
 // waits for the informer cache to catch up with that (runCustomSchedulerAndSettle):
 // there is no scheduler cache to poll, since the custom scheduler runs synchronously.

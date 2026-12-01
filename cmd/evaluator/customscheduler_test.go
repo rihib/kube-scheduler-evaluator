@@ -247,36 +247,54 @@ func TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision(t *testing.
 	}
 }
 
-// TestRun_CustomScheduler_FailsOnAPodWithAConstraintBetweenPods covers a Pod with an
-// inter-pod anti-affinity failing the run before the scheduler is ever asked to place
-// anything, rather than being placed as if it had no constraint.
+// TestRun_CustomScheduler_FailsOnAPodWithAConstraintBetweenPods covers a Pod with a
+// constraint between Pods (an inter-pod anti-affinity, a topology spread constraint)
+// failing the run before the scheduler is ever asked to place anything, rather than being
+// placed as if it had no constraint.
 func TestRun_CustomScheduler_FailsOnAPodWithAConstraintBetweenPods(t *testing.T) {
-	asked := false
-	newScheduler := func() (definition.Scheduler, error) {
-		return schedulerFunc(func(_ context.Context, s definition.ClusterState) ([]definition.Decision, error) {
-			if len(s.Pending) > 0 {
-				asked = true
+	constraints := map[string]func(*corev1.PodSpec){
+		"inter-pod anti-affinity": func(spec *corev1.PodSpec) {
+			spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+					TopologyKey:   "kubernetes.io/hostname",
+					LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "x"}},
+				}},
+			}}
+		},
+		"topology spread constraint": func(spec *corev1.PodSpec) {
+			spec.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{{
+				MaxSkew:           1,
+				TopologyKey:       "zone",
+				WhenUnsatisfiable: corev1.DoNotSchedule,
+				LabelSelector:     &metav1.LabelSelector{MatchLabels: map[string]string{"app": "x"}},
+			}}
+		},
+	}
+	for name, constrain := range constraints {
+		t.Run(name, func(t *testing.T) {
+			asked := false
+			newScheduler := func() (definition.Scheduler, error) {
+				return schedulerFunc(func(_ context.Context, s definition.ClusterState) ([]definition.Decision, error) {
+					if len(s.Pending) > 0 {
+						asked = true
+					}
+					return nil, nil
+				}), nil
 			}
-			return nil, nil
-		}), nil
-	}
-	w := &fakeRecordWriter{}
-	code := runCustomSchedulerEvaluatorExitCode(t, w, 1, newScheduler, func(ch chan<- definition.Event) {
-		rs := testReplicaSet("constrained", "1", 0, 10*time.Second)
-		rs.Spec.Template.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
-				TopologyKey:   "kubernetes.io/hostname",
-				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "x"}},
-			}},
-		}}
-		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
-	})
-	if code == 0 {
-		t.Errorf("evaluator.Run: exit code 0, want non-zero for a Pod with an inter-pod anti-affinity, which this scheduler port does not support")
-	}
-	if asked {
-		t.Errorf("Schedule was called although a pending Pod has a constraint the port does not support")
+			w := &fakeRecordWriter{}
+			code := runCustomSchedulerEvaluatorExitCode(t, w, 1, newScheduler, func(ch chan<- definition.Event) {
+				rs := testReplicaSet("constrained", "1", 0, 10*time.Second)
+				constrain(&rs.Spec.Template.Spec)
+				ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+				ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
+			})
+			if code == 0 {
+				t.Errorf("evaluator.Run: exit code 0, want non-zero for a Pod with a %s, which this scheduler port does not support", name)
+			}
+			if asked {
+				t.Errorf("Schedule was called although a pending Pod has a constraint the port does not support")
+			}
+		})
 	}
 }
 
