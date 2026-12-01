@@ -201,8 +201,9 @@ func scenarioGenerator1(ch chan<- Event) {
 
 In internal execution mode, the evaluator writes one JSONL file per scenario
 run to the folder given by `evaluator.WithRecordOutputDir`. The first line
-identifies the run: the input, the evaluator's and the caller's commits, the
-machine, the scheduler profile and the iteration. Every line after it is one
+identifies the run: the input's identifier, seed and key-values (which the caller
+decides and the evaluator copies as given), the evaluator's version (a commit, or the
+name of a tag), the caller's commit, the machine, the scheduler and the iteration. Every line after it is one
 transition of one mutable state, carrying the virtual time of the event that
 caused it and a sequence number that orders transitions sharing a virtual time.
 

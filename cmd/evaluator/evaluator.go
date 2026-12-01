@@ -153,7 +153,7 @@ type config struct {
 	recordOutputDir string
 	// recordWriterFactory, versionProvider and hardwareInfoProvider are overridable so
 	// that tests can pass Fakes for where the record is written, the evaluator's own
-	// commit, and the machine's hardware (units/U01.md). Real implementations are used
+	// version, and the machine's hardware. Real implementations are used
 	// when a caller does not set them.
 	recordWriterFactory  RecordWriterFactory
 	versionProvider      VersionProvider
@@ -193,7 +193,7 @@ func WithRecordWriterFactory(fn RecordWriterFactory) ConfigOption {
 }
 
 // WithVersionProvider overrides how the evaluator's own version is obtained for the
-// transition record's header. Tests use this to pass a Fake (units/U01.md).
+// transition record's header. Tests use this to pass a Fake.
 func WithVersionProvider(fn VersionProvider) ConfigOption {
 	return func(c *config) { c.versionProvider = fn }
 }

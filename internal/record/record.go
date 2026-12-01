@@ -71,10 +71,9 @@ type RunInfo struct {
 	ScenarioID   string
 	Iteration    int
 	Identity     definition.RunIdentity
-	// SchedulerKind names which scheduler ran this run ("kube-scheduler" or "custom",
-	// units/U04.md). The caller derives it from the Scenario's SchedulerSpec, not from
-	// RunIdentity (units/U04.md: "RunIdentity は変えない"), so it cannot disagree with
-	// which scheduler actually ran.
+	// SchedulerKind names which scheduler ran this run ("kube-scheduler" or "custom").
+	// The caller derives it from the Scenario's SchedulerSpec, so it cannot disagree
+	// with which scheduler actually ran.
 	SchedulerKind string
 }
 
