@@ -145,9 +145,6 @@ func scenarioGenerator1(ch chan<- Event) {
       ObjectMeta: metav1.ObjectMeta{
         GenerateName: "job-",
         Namespace:    "default",
-        Annotations: map[string]string{
-          definition.DeadlineDurationAnnotationKey(userID): deadline.String(), // Deadline for the job
-        },
       },
       Spec: appsv1.ReplicaSetSpec{
         // NOTE: A replicaset can only have one Pod. Having multiple Pods is not supported.

@@ -58,11 +58,6 @@ func NewVirtualTimeMetricPoint(
 	if realTime.IsZero() {
 		return nil, fmt.Errorf("metricpoint.NewVirtualTimeMetricPoint: realTime is required")
 	}
-	if objKind == PodKind && ownerKind != NoOwnerKind {
-		if virtualTimeName == VirtualDeadline {
-			return nil, fmt.Errorf("metricpoint.NewVirtualTimeMetricPoint: pod with owner cannot have VirtualDeadline")
-		}
-	}
 	if objKind == ReplicasetKind {
 		if ownerKind != NoOwnerKind {
 			return nil, fmt.Errorf("metricpoint.NewVirtualTimeMetricPoint: replicaset with owner not supported")
@@ -140,7 +135,6 @@ const (
 	VirtualCreatedAt VirtualTimeName = iota
 	VirtualScheduledAt
 	VirtualDeletedAt
-	VirtualDeadline
 )
 
 func (t VirtualTimeName) String() string {
@@ -151,8 +145,6 @@ func (t VirtualTimeName) String() string {
 		return "scheduled_at"
 	case VirtualDeletedAt:
 		return "deleted_at"
-	case VirtualDeadline:
-		return "deadline"
 	default:
 		return "unknown"
 	}
