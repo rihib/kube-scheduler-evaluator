@@ -18,16 +18,39 @@ type RequestDetail struct {
 
 // NewRequestDetail returns the RequestDetail of v, which must marshal to JSON. A nil v
 // gives the zero value.
-func NewRequestDetail(v any) (RequestDetail, error) { return RequestDetail{}, nil }
+func NewRequestDetail(v any) (RequestDetail, error) {
+	if v == nil {
+		return RequestDetail{}, nil
+	}
+	// json.Marshal writes map keys in sorted order, so equal values give equal text.
+	b, err := json.Marshal(v)
+	if err != nil {
+		return RequestDetail{}, fmt.Errorf("definition.NewRequestDetail: %w", err)
+	}
+	return RequestDetail{encoded: string(b)}, nil
+}
 
 // IsZero reports whether d is the zero value.
-func (d RequestDetail) IsZero() bool { return false }
+func (d RequestDetail) IsZero() bool { return d.encoded == "" }
 
 // JSON returns d as JSON, or nil for the zero value.
-func (d RequestDetail) JSON() json.RawMessage { return nil }
+func (d RequestDetail) JSON() json.RawMessage {
+	if d.encoded == "" {
+		return nil
+	}
+	return json.RawMessage(d.encoded)
+}
 
 // Decode unmarshals d into v. It fails for the zero value.
-func (d RequestDetail) Decode(v any) error { return fmt.Errorf("not implemented") }
+func (d RequestDetail) Decode(v any) error {
+	if d.encoded == "" {
+		return fmt.Errorf("definition.RequestDetail.Decode: the detail is the zero value")
+	}
+	if err := json.Unmarshal([]byte(d.encoded), v); err != nil {
+		return fmt.Errorf("definition.RequestDetail.Decode: %w", err)
+	}
+	return nil
+}
 
 // Adapter reads and writes what evaluator does not know about: the adapter's own keys on
 // a Node (one per device, say), the fine-grained shape of a Pod's request, and the

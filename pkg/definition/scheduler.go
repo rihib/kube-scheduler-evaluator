@@ -86,13 +86,13 @@ type CompletedPod struct {
 
 // NewNode returns a Node with nothing placed on it: Free equals capacity.
 func NewNode(name string, capacity Resources, freePods int, keyKinds map[string]string) Node {
-	return Node{}
+	return Node{Name: name, Capacity: capacity, Free: capacity, FreePods: freePods, KeyKinds: keyKinds}
 }
 
 // NewClusterState returns a ClusterState of the given adapters, nodes (in name order) and
 // pending Pods (in submission order), at virtual time zero with nothing completed.
 func NewClusterState(adapters []Adapter, nodes []Node, pending []PendingPod) ClusterState {
-	return ClusterState{}
+	return ClusterState{Adapters: adapters, Nodes: nodes, Pending: pending}
 }
 
 // Decision is a closed sum type of what a Scheduler can decide. Today it has one
@@ -123,11 +123,3 @@ var (
 	// Pod's request.
 	ErrInvalidDecision = errors.New("definition: the decision is invalid")
 )
-
-// Apply returns the state that results from applying d to s, or an error if it cannot
-// be applied. s itself is unchanged: Apply is a pure function, so that a Scheduler's
-// own checks of what fits and the caller's validation of its decisions always agree,
-// because both call this same function.
-func Apply(s ClusterState, d Decision) (ClusterState, error) {
-	return ClusterState{}, nil
-}
