@@ -217,7 +217,7 @@ func TestRun_FailsWhenAPodWithExecutionDurationIsStillThereAtTheEnd(t *testing.T
 	scenario := WithScenario("test", 1, func(ch chan<- definition.Event) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
 		ch <- definition.NewEvent(definition.EventTypeCreate, tooBig, 0)
-	}, nil, testIdentity())
+	}, testIdentity(), definition.KubeSchedulerSpec{})
 	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError, fakeRecordOptions(w)...)
 	eval, err := New(cfg, WithMetricStores(), scenario)
 	if err != nil {

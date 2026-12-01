@@ -14,9 +14,11 @@ type Scenario interface {
 	ScenarioID() string // ScenarioID returns the unique identifier of the scenario.
 	Iteration() int     // Iteration returns the iteration number of the scenario.
 	NextEvent(context.Context) <-chan Event
-	// SchedulerSpec names which scheduler runs this Scenario's runs (units/U04.md:
-	// kube-scheduler, or a Scheduler port implementation instead of it).
+	// SchedulerSpec names which scheduler runs this Scenario's runs: kube-scheduler, or a
+	// Scheduler port implementation instead of it.
 	SchedulerSpec() SchedulerSpec
+	// Adapters returns the adapters of this Scenario's runs (see WithAdapters).
+	Adapters() []Adapter
 	// RunIdentity returns the information that identifies each run of this scenario
 	// in the transition record (research.md section 11.5). The evaluator cannot derive
 	// this itself: it does not know how the input was produced or how the scheduler
@@ -24,28 +26,25 @@ type Scenario interface {
 	RunIdentity() RunIdentity
 }
 
-// NewScenario creates a new Scenario instance that runs with kube-scheduler.
+// ScenarioOption customizes a Scenario returned by NewScenario.
+type ScenarioOption func(*scenario)
+
+// WithAdapters sets the adapters of the Scenario's runs: zero or more, each for one kind
+// of thing (an adapter's Kind), so two kinds are two adapters. A Scenario that sets
+// none runs with evaluator's own stand-in adapter for the annotation format it
+// understood before callers passed adapters, and its record has no request_detail.
+func WithAdapters(adapters ...Adapter) ScenarioOption {
+	return func(s *scenario) { s.adapters = adapters }
+}
+
+// NewScenario creates a new Scenario instance. schedulerSpec names the scheduler that
+// runs it: a KubeSchedulerSpec for kube-scheduler (with its registry and options), or a
+// CustomSchedulerSpec for a Scheduler port implementation instead of it. A
+// CustomSchedulerSpec's New is called once at the start of each run (each iteration), so a
+// Scheduler's own state never carries over from the previous run.
 func NewScenario(
 	scenarioID string, iteration int, generator func(chan<- Event),
-	registry runtime.Registry, identity RunIdentity, opts ...scheduler.Option,
-) Scenario {
-	return newScenario(scenarioID, iteration, generator, KubeSchedulerSpec{Registry: registry, Options: opts}, identity)
-}
-
-// NewCustomSchedulerScenario creates a new Scenario that runs with a Scheduler other
-// than kube-scheduler (units/U04.md), instead of a registry and kube-scheduler options.
-// newScheduler is called once at the start of each run (each iteration), so a
-// Scheduler's own state never carries over from the previous run.
-func NewCustomSchedulerScenario(
-	scenarioID string, iteration int, generator func(chan<- Event),
-	newScheduler func() (Scheduler, error), identity RunIdentity,
-) Scenario {
-	return newScenario(scenarioID, iteration, generator, CustomSchedulerSpec{New: newScheduler}, identity)
-}
-
-func newScenario(
-	scenarioID string, iteration int, generator func(chan<- Event),
-	spec SchedulerSpec, identity RunIdentity,
+	identity RunIdentity, schedulerSpec SchedulerSpec, opts ...ScenarioOption,
 ) Scenario {
 	matched, err := regexp.MatchString(`^[a-zA-Z][a-zA-Z0-9-]*$`, scenarioID)
 	if err != nil {
@@ -54,13 +53,17 @@ func newScenario(
 	if !matched {
 		panic(fmt.Sprintf("scenarioID '%s' must start with an alphabet and contain only alphanumeric characters or hyphens", scenarioID))
 	}
-	return &scenario{
+	s := &scenario{
 		scenarioID:    fmt.Sprintf("scenario-%s", scenarioID),
 		iteration:     iteration,
 		generator:     generator,
-		schedulerSpec: spec,
+		schedulerSpec: schedulerSpec,
 		runIdentity:   identity,
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 type scenario struct {
@@ -69,6 +72,7 @@ type scenario struct {
 	generator     func(chan<- Event)
 	schedulerSpec SchedulerSpec
 	runIdentity   RunIdentity
+	adapters      []Adapter
 }
 
 func (s *scenario) ScenarioID() string {
@@ -98,9 +102,12 @@ func (s *scenario) RunIdentity() RunIdentity {
 	return s.runIdentity
 }
 
-// SchedulerSpec is a closed sum type naming which scheduler runs a Scenario's runs
-// (units/U04.md "Scenario のスケジューラの指定は、閉じた和型にする"): KubeSchedulerSpec
-// or CustomSchedulerSpec.
+func (s *scenario) Adapters() []Adapter {
+	return s.adapters
+}
+
+// SchedulerSpec is a closed sum type naming which scheduler runs a Scenario's runs:
+// KubeSchedulerSpec or CustomSchedulerSpec.
 type SchedulerSpec interface {
 	isSchedulerSpec()
 }
@@ -114,7 +121,8 @@ type KubeSchedulerSpec struct {
 func (KubeSchedulerSpec) isSchedulerSpec() {}
 
 // CustomSchedulerSpec runs a Scenario's runs with a Scheduler other than kube-scheduler,
-// internal execution mode only (units/U04.md "外部実行モードは、この口の対象にしない").
+// internal execution mode only: external execution mode runs a real cluster with its own
+// real kube-scheduler, and has nowhere to run another one.
 type CustomSchedulerSpec struct {
 	// New is called once at the start of each run (each iteration), so that a
 	// Scheduler's own state never carries over from the previous run.

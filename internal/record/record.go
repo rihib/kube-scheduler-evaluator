@@ -9,6 +9,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -55,14 +56,17 @@ const (
 // TaskImmutable is the subset of a task's immutable state (research.md section 10.2)
 // that create_task records alongside the task's first instance.
 type TaskImmutable struct {
-	Owner               string            `json:"owner"`
-	Group               string            `json:"group"`
-	JobID               string            `json:"job_id"`
-	ResourceRequest     map[string]string `json:"resource_request"`
-	ResourceLimit       map[string]string `json:"resource_limit"`
-	PlacementConstraint map[string]string `json:"placement_constraint,omitempty"`
-	PlacementPreference map[string]string `json:"placement_preference,omitempty"`
-	Priority            int32             `json:"priority"`
+	Owner           string            `json:"owner"`
+	Group           string            `json:"group"`
+	JobID           string            `json:"job_id"`
+	ResourceRequest map[string]string `json:"resource_request"`
+	ResourceLimit   map[string]string `json:"resource_limit"`
+	// RequestDetail is the fine-grained shape of the request that each adapter read from
+	// the Pod, keyed by the adapter's Kind. It is not written for a run that has no adapter.
+	RequestDetail       map[string]json.RawMessage `json:"request_detail,omitempty"`
+	PlacementConstraint map[string]string          `json:"placement_constraint,omitempty"`
+	PlacementPreference map[string]string          `json:"placement_preference,omitempty"`
+	Priority            int32                      `json:"priority"`
 }
 
 // RunInfo is the information written to the header line of one run's record file.

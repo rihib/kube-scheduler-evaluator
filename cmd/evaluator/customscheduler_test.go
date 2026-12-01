@@ -2,64 +2,83 @@ package evaluator
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/pfnet/kube-scheduler-evaluator/internal/cluster/pod"
+	evresource "github.com/pfnet/kube-scheduler-evaluator/internal/resource"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// firstFitScheduler is a definition.Scheduler (units/U04.md) that places every pending
-// Pod it can, on the first node (in name order) with enough free resources, choosing the
-// lowest-numbered GPUs with enough free share. It is deterministic and holds no state of
-// its own, so the same value can be reused across calls within a run.
+// firstFitScheduler is a definition.Scheduler that places every pending Pod it can, on
+// the first node (in name order) that definition.Apply accepts, choosing for a Pod that
+// asks for devices the lowest-numbered keys with enough free share. It is deterministic
+// and holds no state of its own, so the same value can be reused across calls within a
+// run. It knows the annotation adapter's detail (a list of shares) and keys ("gpu-<n>").
 type firstFitScheduler struct{}
 
 func newFirstFitScheduler() (definition.Scheduler, error) { return firstFitScheduler{}, nil }
 
 func (firstFitScheduler) Schedule(_ context.Context, s definition.ClusterState) ([]definition.Decision, error) {
-	nodes := make(map[string]definition.Node, len(s.Nodes))
-	for _, n := range s.Nodes {
-		nodes[n.Name] = n
-	}
 	var out []definition.Decision
+	state := s
 	for _, p := range s.Pending {
-		for _, n := range s.Nodes {
-			node := nodes[n.Name]
-			gpuIndexes, ok := chooseGPUs(node, p.Request)
+		for _, n := range state.Nodes {
+			allocation, ok := chooseDevices(n, p)
 			if !ok {
 				continue
 			}
-			placed, err := node.Place(p.Request, gpuIndexes)
+			bind := definition.Bind{Pod: p.Key, Node: n.Name, Allocation: allocation}
+			next, err := definition.Apply(state, bind)
 			if err != nil {
 				continue
 			}
-			nodes[n.Name] = placed
-			out = append(out, definition.Bind{Pod: p.Key, Node: n.Name, GPUIndexes: gpuIndexes})
+			state = next
+			out = append(out, bind)
 			break
 		}
 	}
 	return out, nil
 }
 
-// chooseGPUs picks r.GPUCount distinct GPUs of n, in index order, each with at least
-// r.GPUMilli free. It returns ok=false if n cannot supply that many.
-func chooseGPUs(n definition.Node, r definition.Request) ([]int, bool) {
-	if r.GPUCount == 0 {
-		return nil, true
+// chooseDevices picks, for each share p's "gpu" request detail lists, the lowest-numbered
+// "gpu-<n>" key of n with at least that much free. It returns ok=false if n cannot
+// supply them.
+func chooseDevices(n definition.Node, p definition.PendingPod) (definition.Resources, bool) {
+	detail, asks := p.Details["gpu"]
+	if !asks {
+		return definition.Resources{}, true
 	}
-	chosen := make([]int, 0, r.GPUCount)
-	for _, g := range n.GPUs {
-		if g.FreeMilli >= r.GPUMilli {
-			chosen = append(chosen, g.Index)
+	var shares []string
+	if err := detail.Decode(&shares); err != nil {
+		return definition.Resources{}, false
+	}
+	free := n.Free.Map()
+	chosen := map[string]int64{}
+	for _, share := range shares {
+		want, err := strconv.ParseInt(share, 10, 64)
+		if err != nil {
+			return definition.Resources{}, false
 		}
-		if len(chosen) == r.GPUCount {
-			return chosen, true
+		picked := false
+		for _, name := range n.Free.Names() {
+			if !strings.HasPrefix(name, "gpu-") || free[name] < want {
+				continue
+			}
+			free[name] -= want
+			chosen[name] += want
+			picked = true
+			break
+		}
+		if !picked {
+			return definition.Resources{}, false
 		}
 	}
-	return nil, false
+	return definition.NewResources(chosen), true
 }
 
 // invalidNodeScheduler is a definition.Scheduler that, whenever a Pod is pending, binds
@@ -83,9 +102,9 @@ func (invalidNodeScheduler) Schedule(_ context.Context, s definition.ClusterStat
 // of that decision.
 func testGPURequestReplicaSet(namePrefix, podCPU string, executionDuration time.Duration, milli, count string) *appsv1.ReplicaSet {
 	rs := testReplicaSet(namePrefix, podCPU, 0, executionDuration)
-	rs.Spec.Template.Annotations[pod.MilliAnnotationKey] = milli
+	rs.Spec.Template.Annotations[evresource.MilliAnnotationKey] = milli
 	if count != "" {
-		rs.Spec.Template.Annotations[pod.CountAnnotationKey] = count
+		rs.Spec.Template.Annotations[evresource.CountAnnotationKey] = count
 	}
 	return rs
 }
@@ -98,7 +117,7 @@ func runCustomSchedulerEvaluatorExitCode(
 	generator func(chan<- definition.Event),
 ) int {
 	t.Helper()
-	scenario := WithCustomSchedulerScenario("test", iteration, generator, newScheduler, testIdentity())
+	scenario := WithScenario("test", iteration, generator, testIdentity(), definition.CustomSchedulerSpec{New: newScheduler})
 	return runScenarioExitCode(t, w, scenario)
 }
 
@@ -228,21 +247,44 @@ func TestRun_CustomScheduler_FailsWithoutReflectingAnInvalidDecision(t *testing.
 	}
 }
 
-// TestRun_CustomScheduler_FailsOnAPodWithAnUnsupportedConstraint covers
-// units/U04.md "扱わない資源や制約（nodeSelector など）を持つ Pod があれば、呼ぶ前にエ
-// ラーにする": a Pod with a nodeSelector must fail the run before the scheduler is ever
-// asked to place anything, rather than being placed as if it had no constraint.
-func TestRun_CustomScheduler_FailsOnAPodWithAnUnsupportedConstraint(t *testing.T) {
+// TestRun_CustomScheduler_FailsOnAPodWithAConstraintBetweenPods covers a Pod with an
+// inter-pod anti-affinity failing the run before the scheduler is ever asked to place
+// anything, rather than being placed as if it had no constraint.
+func TestRun_CustomScheduler_FailsOnAPodWithAConstraintBetweenPods(t *testing.T) {
+	asked := false
+	newScheduler := func() (definition.Scheduler, error) {
+		return schedulerFunc(func(_ context.Context, s definition.ClusterState) ([]definition.Decision, error) {
+			if len(s.Pending) > 0 {
+				asked = true
+			}
+			return nil, nil
+		}), nil
+	}
 	w := &fakeRecordWriter{}
-	code := runCustomSchedulerEvaluatorExitCode(t, w, 1, newFirstFitScheduler, func(ch chan<- definition.Event) {
+	code := runCustomSchedulerEvaluatorExitCode(t, w, 1, newScheduler, func(ch chan<- definition.Event) {
 		rs := testReplicaSet("constrained", "1", 0, 10*time.Second)
-		rs.Spec.Template.Spec.NodeSelector = map[string]string{"zone": "a"}
+		rs.Spec.Template.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+				TopologyKey:   "kubernetes.io/hostname",
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "x"}},
+			}},
+		}}
 		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
 		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
 	})
 	if code == 0 {
-		t.Errorf("evaluator.Run: exit code 0, want non-zero for a Pod with a nodeSelector, which this scheduler port does not support")
+		t.Errorf("evaluator.Run: exit code 0, want non-zero for a Pod with an inter-pod anti-affinity, which this scheduler port does not support")
 	}
+	if asked {
+		t.Errorf("Schedule was called although a pending Pod has a constraint the port does not support")
+	}
+}
+
+// schedulerFunc is a definition.Scheduler made of one function.
+type schedulerFunc func(context.Context, definition.ClusterState) ([]definition.Decision, error)
+
+func (f schedulerFunc) Schedule(ctx context.Context, s definition.ClusterState) ([]definition.Decision, error) {
+	return f(ctx, s)
 }
 
 // TestRun_CustomScheduler_CreatesANewSchedulerPerRun covers units/U04.md "実行ごとに呼
@@ -522,11 +564,11 @@ func TestRun_CustomScheduler_ClusterStateCarriesNodeGPUCapacity(t *testing.T) {
 	if !found {
 		t.Fatalf("the node never appeared in a ClusterState in which the second pod was pending")
 	}
-	if node.Capacity.GPUMilli != 2000 {
-		t.Errorf("ClusterState.Nodes[].Capacity.GPUMilli = %d, want 2000 (2 GPUs of 1000 milli each)", node.Capacity.GPUMilli)
+	if got := node.Capacity.Get("gpu-0") + node.Capacity.Get("gpu-1"); got != 2000 {
+		t.Errorf("ClusterState.Nodes[].Capacity of the device keys = %d, want 2000 (2 devices of 1000 each)", got)
 	}
-	if node.Free.GPUMilli != 1500 {
-		t.Errorf("ClusterState.Nodes[].Free.GPUMilli = %d, want 1500 (2000 milli less the 500 the first pod holds)", node.Free.GPUMilli)
+	if got := node.Free.Get("gpu-0") + node.Free.Get("gpu-1"); got != 1500 {
+		t.Errorf("ClusterState.Nodes[].Free of the device keys = %d, want 1500 (2000 less the 500 the first pod holds)", got)
 	}
 }
 
@@ -559,8 +601,8 @@ func TestRun_CustomScheduler_ClusterStateCarriesCorrectPendingAndCompletedValues
 	if !foundPending {
 		t.Fatalf("the second pod never appeared in ClusterState.Pending")
 	}
-	if pending.Request.MilliCPU != 1000 {
-		t.Errorf("ClusterState.Pending[].Request.MilliCPU = %d, want 1000 (1 CPU)", pending.Request.MilliCPU)
+	if got := pending.Request.Get("cpu"); got != 1000 {
+		t.Errorf("ClusterState.Pending[].Request cpu = %d, want 1000 (1 CPU)", got)
 	}
 
 	var completed definition.CompletedPod
@@ -575,8 +617,8 @@ func TestRun_CustomScheduler_ClusterStateCarriesCorrectPendingAndCompletedValues
 	if !foundCompleted {
 		t.Fatalf("ClusterState.Completed never carried an entry")
 	}
-	if completed.Request.MilliCPU != 1000 {
-		t.Errorf("ClusterState.Completed[0].Request.MilliCPU = %d, want 1000 (1 CPU)", completed.Request.MilliCPU)
+	if got := completed.Request.Get("cpu"); got != 1000 {
+		t.Errorf("ClusterState.Completed[0].Request cpu = %d, want 1000 (1 CPU)", got)
 	}
 	if got := completed.FinishedAt.Sub(completed.StartedAt); got != time.Second {
 		t.Errorf("ClusterState.Completed[0].FinishedAt - StartedAt = %v, want 1s (the Pod's execution duration)", got)

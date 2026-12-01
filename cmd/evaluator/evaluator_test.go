@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pfnet/kube-scheduler-evaluator/internal/cluster/pod"
+	evresource "github.com/pfnet/kube-scheduler-evaluator/internal/resource"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -155,7 +155,7 @@ func testReplicaSet(namePrefix, podCPU string, priority int32, executionDuration
 func testGPUNode(cpu, mem string, gpuCount int) *corev1.Node {
 	node := testNode(cpu, mem)
 	node.Annotations = map[string]string{
-		pod.CountAnnotationKey: strconv.Itoa(gpuCount),
+		evresource.CountAnnotationKey: strconv.Itoa(gpuCount),
 	}
 	return node
 }
@@ -166,8 +166,8 @@ func testGPUNode(cpu, mem string, gpuCount int) *corev1.Node {
 // GPUs named by index (e.g. "0" or "0-1"), each holding the share milli names.
 func testGPUReplicaSet(namePrefix, podCPU string, priority int32, executionDuration time.Duration, milli, index string) *appsv1.ReplicaSet {
 	rs := testReplicaSet(namePrefix, podCPU, priority, executionDuration)
-	rs.Spec.Template.Annotations[pod.MilliAnnotationKey] = milli
-	rs.Spec.Template.Annotations[pod.IndexAnnotationKey] = index
+	rs.Spec.Template.Annotations[evresource.MilliAnnotationKey] = milli
+	rs.Spec.Template.Annotations[evresource.IndexAnnotationKey] = index
 	return rs
 }
 
@@ -201,7 +201,7 @@ func runScenarioExitCode(t *testing.T, w *fakeRecordWriter, scenario definition.
 // record's writer, and returns the exit code of the run.
 func runEvaluatorExitCode(t *testing.T, w *fakeRecordWriter, iteration int, generator func(chan<- definition.Event)) int {
 	t.Helper()
-	return runScenarioExitCode(t, w, WithScenario("test", iteration, generator, nil, testIdentity()))
+	return runScenarioExitCode(t, w, WithScenario("test", iteration, generator, testIdentity(), definition.KubeSchedulerSpec{}))
 }
 
 // runEvaluator runs the scenario once and returns the lines of the record it wrote.
@@ -266,7 +266,7 @@ func TestRun_FailsWhenTheEvaluatorsVersionCannotBeTold(t *testing.T) {
 		return "", errors.New("no version")
 	}))
 	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError, opts...)
-	eval, err := New(cfg, WithMetricStores(), WithScenario("test", 1, func(chan<- definition.Event) {}, nil, testIdentity()))
+	eval, err := New(cfg, WithMetricStores(), WithScenario("test", 1, func(chan<- definition.Event) {}, testIdentity(), definition.KubeSchedulerSpec{}))
 	if err != nil {
 		t.Fatalf("evaluator.New: %v", err)
 	}
@@ -789,7 +789,7 @@ func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 	eval, err := New(
 		cfg,
 		WithMetricStores(),
-		WithScenario("test", 1, func(chan<- definition.Event) {}, nil, testIdentity()),
+		WithScenario("test", 1, func(chan<- definition.Event) {}, testIdentity(), definition.KubeSchedulerSpec{}),
 	)
 	if err == nil {
 		t.Fatalf("evaluator.New returned %v, want an error when neither the record output dir nor a writer factory is given", eval)
@@ -814,7 +814,7 @@ func TestNew_RefusesACustomSchedulerInExternalMode(t *testing.T) {
 	eval, err := New(
 		cfg,
 		WithMetricStores(),
-		WithCustomSchedulerScenario("test", 1, func(chan<- definition.Event) {}, newFirstFitScheduler, testIdentity()),
+		WithScenario("test", 1, func(chan<- definition.Event) {}, testIdentity(), definition.CustomSchedulerSpec{New: newFirstFitScheduler}),
 	)
 	if !errors.Is(err, ErrCustomSchedulerInExternalMode) {
 		t.Errorf("evaluator.New returned (%v, %v), want an error matching ErrCustomSchedulerInExternalMode", eval, err)
@@ -911,7 +911,9 @@ func TestRun_RecordsPerGPUAllocatedResource(t *testing.T) {
 func TestRun_RecordsAllocatedResourceAcrossSeveralGPUs(t *testing.T) {
 	lines := runEvaluator(t, func(ch chan<- definition.Event) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 2), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUReplicaSet("gpu-whole", "1", 0, 10*time.Second, "1000", "0-1"), 0)
+		rs := testGPUReplicaSet("gpu-whole", "1", 0, 10*time.Second, "1000", "0-1")
+		rs.Spec.Template.Annotations[evresource.CountAnnotationKey] = "2"
+		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
 	})
 
 	after := assignNodeAllocatedResourceAfterOf(t, lines)
@@ -925,8 +927,7 @@ func TestRun_RecordsAllocatedResourceAcrossSeveralGPUs(t *testing.T) {
 
 // TestRun_FailsWhenAnAllocatedResourceKeyIsNotInNodeCapacity covers a Pod whose
 // gpu-index names a GPU the Node it is bound to never registered a resource_capacity
-// entry for (here, a Pod naming two GPUs with no gpu-count to cross-check against,
-// bound to a Node with only one GPU registered): assign_node's allocated_resource must
+// entry for (here, a Pod naming two GPUs, bound to a Node with only one GPU registered): assign_node's allocated_resource must
 // not carry that key, so the aggregation cannot count usage of capacity the Node was
 // never recorded as having, and the run must fail so that the record left behind, which
 // is now missing an allocation the Pod really held, is not taken for a complete one.
@@ -934,7 +935,9 @@ func TestRun_FailsWhenAnAllocatedResourceKeyIsNotInNodeCapacity(t *testing.T) {
 	w := &fakeRecordWriter{}
 	code := runEvaluatorExitCode(t, w, 1, func(ch chan<- definition.Event) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUReplicaSet("gpu-overrun", "1", 0, 10*time.Second, "1000", "0-1"), 0)
+		rs := testGPUReplicaSet("gpu-overrun", "1", 0, 10*time.Second, "1000", "0-1")
+		rs.Spec.Template.Annotations[evresource.CountAnnotationKey] = "2"
+		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
 	})
 	if code == 0 {
 		t.Errorf("evaluator.Run: expected a non-zero exit code when an allocated_resource key is not in the node's resource_capacity, got 0")
@@ -961,7 +964,7 @@ func TestRun_FailsWhenAPodsGPUAllocationCannotBeComputed(t *testing.T) {
 	start := time.Now()
 	code := runEvaluatorExitCode(t, w, 1, func(ch chan<- definition.Event) {
 		rs := testReplicaSet("gpu-no-index", "1", 0, 10*time.Second)
-		rs.Spec.Template.Annotations[pod.MilliAnnotationKey] = "500"
+		rs.Spec.Template.Annotations[evresource.MilliAnnotationKey] = "500"
 		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
 		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
 	})

@@ -37,6 +37,7 @@ func NewManager(
 		resourceManager:     resourceManager,
 		schedulerSpec:       s.SchedulerSpec(),
 		runIdentity:         s.RunIdentity(),
+		adapters:            s.Adapters(),
 	}
 }
 
@@ -51,6 +52,7 @@ type manager struct {
 	nextRelativeTime    time.Duration
 	schedulerSpec       definition.SchedulerSpec
 	runIdentity         definition.RunIdentity
+	adapters            []definition.Adapter
 }
 
 type nextEventDefinitionFn func(context.Context) <-chan definition.Event
@@ -67,7 +69,7 @@ func (m *manager) Run(ctx context.Context) (err error) {
 		err = errors.Join(err, cluster.StopCluster(ctx, m.resourceManager))
 	}()
 	if !m.consts.IsExternalMode() {
-		if err := cluster.InitCluster(ctx, m.resourceManager, m.schedulerSpec, m.runIdentity); err != nil {
+		if err := cluster.InitCluster(ctx, m.resourceManager, m.schedulerSpec, m.runIdentity, m.adapters); err != nil {
 			return err
 		}
 	} else {

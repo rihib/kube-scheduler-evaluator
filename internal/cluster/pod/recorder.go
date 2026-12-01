@@ -18,6 +18,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	resourcehelper "k8s.io/component-helpers/resource"
+
+	"github.com/pfnet/kube-scheduler-evaluator/internal/resource"
 )
 
 // Recorder records the transitions of Pods in internal mode.
@@ -35,6 +37,7 @@ type Recorder struct {
 	metricManager  metric.Manager
 	scheduledAtMap *scheduledAtMapper
 	recordManager  record.Manager
+	resolver       *resource.Resolver
 
 	mu                 sync.Mutex
 	runCtx             context.Context // carries the log attributes of the current run
@@ -43,18 +46,37 @@ type Recorder struct {
 	tasksCreated       map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
 	jobIDs             map[string]string         // taskID (ReplicaSet UID) -> job_id, of the ReplicaSets the fake API server has stored
 	completionMarked   map[string]struct{}       // pod keys whose next deletion is a "complete", not a "delete"
-	bindErr            error                     // the first error PodScheduled held computing a bound Pod's allocation, if any
+	bindErr            error                     // the first error PodScheduled held about a bound Pod's allocation, if any
+	nodes              map[string]nodeKeys       // the adapter keys of each registered node
+	heldAllocations    map[string]heldAllocation // pod key -> the allocation the Pod holds on its node, until it is deleted
+	nodeUsed           map[string]definition.Resources
 	collectCompletions bool                      // whether to build up completedPods (true only for a CustomSchedulerSpec run, cluster.manager.resetFakeCluster)
 	completedPods      []definition.CompletedPod // this run's completions so far, in completion order (units/U04.md ClusterState.Completed)
 	completionErr      error                     // the first error recordCompletion held, if any
 }
 
-func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager record.Manager, collectCompletions bool) *Recorder {
+// nodeKeys is the adapter keys of one node, which the Recorder checks allocations against.
+type nodeKeys struct {
+	capacity definition.Resources // only the adapters' keys
+	kinds    map[string]string
+}
+
+// heldAllocation is the allocation of the adapters' keys a bound Pod holds on a node.
+type heldAllocation struct {
+	node       string
+	allocation definition.Resources
+}
+
+func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager record.Manager, resolver *resource.Resolver, collectCompletions bool) *Recorder {
 	return &Recorder{
 		consts:             c,
 		metricManager:      metricManager,
 		scheduledAtMap:     newScheduledAtMapper(),
 		recordManager:      recordManager,
+		resolver:           resolver,
+		nodes:              make(map[string]nodeKeys),
+		heldAllocations:    make(map[string]heldAllocation),
+		nodeUsed:           make(map[string]definition.Resources),
 		runCtx:             context.Background(),
 		creationOrder:      make(map[string]uint64),
 		tasksCreated:       make(map[string]struct{}),
@@ -153,13 +175,13 @@ func (r *Recorder) recordTaskCreation(pod *corev1.Pod) {
 		// controller is a job of its own.
 		jobID = taskID
 	}
-	r.recordManager.CreateTask(taskID, instanceID, taskImmutableOf(pod, jobID))
+	r.recordManager.CreateTask(taskID, instanceID, r.taskImmutableOf(pod, jobID))
 }
 
 // taskImmutableOf maps a Pod's spec to the task's immutable state (research.md section
 // 10.2). jobID is a parameter rather than derived from pod here: it comes from the
 // ReplicaSet that controls the Pod, which the Pod itself does not carry.
-func taskImmutableOf(pod *corev1.Pod, jobID string) record.TaskImmutable {
+func (r *Recorder) taskImmutableOf(pod *corev1.Pod, jobID string) record.TaskImmutable {
 	var priority int32
 	if pod.Spec.Priority != nil {
 		priority = *pod.Spec.Priority
@@ -171,25 +193,22 @@ func taskImmutableOf(pod *corev1.Pod, jobID string) record.TaskImmutable {
 			constraint[k] = v
 		}
 	}
+	detail, err := r.resolver.RecordRequestDetail(pod)
+	if err != nil {
+		r.holdErr(fmt.Errorf("pod.Recorder.taskImmutableOf: %w", err))
+		slog.ErrorContext(r.logContext(), "pod.Recorder.taskImmutableOf: failed to read the Pod's request detail", "pod", util.ResourceKeyOf(pod), "error", err)
+	}
 	return record.TaskImmutable{
 		Owner:               "", // Kubernetes has no attribute for this (research.md section 10.2).
 		Group:               pod.Namespace,
 		JobID:               jobID,
-		ResourceRequest:     resourceMapOf(resourcehelper.PodRequests(pod, podResourceOptions)),
-		ResourceLimit:       resourceMapOf(resourcehelper.PodLimits(pod, podResourceOptions)),
+		ResourceRequest:     resourceMapOf(resourcehelper.PodRequests(pod, resource.PodResourcesOptions)),
+		ResourceLimit:       resourceMapOf(resourcehelper.PodLimits(pod, resource.PodResourcesOptions)),
+		RequestDetail:       detail,
 		PlacementConstraint: constraint,
 		Priority:            priority,
 	}
 }
-
-// podResourceOptions makes resourcehelper compute a Pod's resources the way
-// kube-scheduler does for the node it is placed on
-// (scheduler/framework.NodeInfo's calculateResource), with the feature gates this
-// experiment runs with. SkipPodLevelResources is set explicitly because PodLevelResources
-// is disabled. In-place vertical scaling is also disabled, which resourcehelper's default
-// already matches: UseStatusResources stays false, so the spec, not the status, is
-// authoritative.
-var podResourceOptions = resourcehelper.PodResourcesOptions{SkipPodLevelResources: true}
 
 // resourceMapOf renders a resource list as the record's string-keyed map, or nil when
 // the Pod asks for nothing.
@@ -206,27 +225,21 @@ func resourceMapOf(list corev1.ResourceList) map[string]string {
 
 // PodScheduled is called after the fake API server has bound a Pod to a node.
 //
-// If the Pod's GPU allocation annotations cannot be read, PodScheduled does not return
-// the error to its caller (the binding reactor): returning it there would make
-// kube-scheduler treat the bind as a retryable failure and keep retrying it instead of
-// surfacing anything, so the first such error is held and logged
-// instead, for Err to report once the run ends — the same "hold the first failure,
-// surface it at the end" shape record.Manager uses for a write failure (writeErr,
-// internal/record/record.go). The Pod is still recorded as bound with no allocation of
-// its own, which is fine because Err failing the run at StopCluster makes the whole
-// record untrusted anyway.
+// If the Pod's allocation cannot be read, or is not one the node's adapter keys can hold
+// or the Pod's request accepts, PodScheduled does not return the error to its caller (the
+// binding reactor): returning it there would make kube-scheduler treat the bind as a
+// retryable failure and keep retrying it instead of surfacing anything, so the first such
+// error is held and logged instead, for Err to report once the run ends. The same
+// "hold the first failure, surface it at the end" shape record.Manager uses for a write
+// failure (writeErr, internal/record/record.go). The Pod is still recorded as bound, with
+// the allocation that could be read (none if it could not be read at all), which is fine
+// because Err failing the run at StopCluster makes the whole record untrusted anyway.
 func (r *Recorder) PodScheduled(pod *corev1.Pod) {
-	allocated, err := allocatedResourceOf(pod)
+	allocated, err := r.allocatedResourceOf(pod)
 	ctx := r.logContext()
 	if err != nil {
-		wrapped := fmt.Errorf("pod.Recorder.PodScheduled: %w", err)
-		r.mu.Lock()
-		if r.bindErr == nil {
-			r.bindErr = wrapped
-		}
-		r.mu.Unlock()
-		slog.ErrorContext(ctx, "pod.Recorder.PodScheduled: failed to compute the Pod's allocated resource", "pod", util.ResourceKeyOf(pod), "error", err)
-		allocated = nil
+		r.holdErr(fmt.Errorf("pod.Recorder.PodScheduled: %w", err))
+		slog.ErrorContext(ctx, "pod.Recorder.PodScheduled: the Pod's allocation is not valid", "pod", util.ResourceKeyOf(pod), "error", err)
 	}
 	virtualScheduledAt := clock.VirtualTime()
 	if exist := r.scheduledAtMap.set(util.ResourceKeyOf(pod), virtualScheduledAt); exist {
@@ -243,9 +256,39 @@ func (r *Recorder) PodScheduled(pod *corev1.Pod) {
 	}
 }
 
-// Err returns the first error PodScheduled or recordCompletion held, if any.
-// cluster.StopCluster checks it once a run ends, so a run that hit an annotation it
-// could not parse fails instead of reporting success with an incomplete record.
+// NodeRegistered tells the Recorder the adapter keys of a node the fake API server has
+// stored, which the allocations of the Pods bound to it are checked against.
+func (r *Recorder) NodeRegistered(name string, n resource.Node) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	keys := map[string]int64{}
+	for key := range n.KeyKinds {
+		keys[key] = n.Capacity.Get(key)
+	}
+	r.nodes[name] = nodeKeys{capacity: definition.NewResources(keys), kinds: n.KeyKinds}
+	delete(r.nodeUsed, name)
+}
+
+// NodeDeregistered tells the Recorder a node was deleted.
+func (r *Recorder) NodeDeregistered(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.nodes, name)
+	delete(r.nodeUsed, name)
+}
+
+func (r *Recorder) holdErr(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.bindErr == nil {
+		r.bindErr = err
+	}
+}
+
+// Err returns the first error PodScheduled, taskImmutableOf or recordCompletion held, if
+// any. cluster.StopCluster checks it once a run ends, so a run that hit an annotation it
+// could not parse, or an allocation that does not hold, fails instead of reporting
+// success with an incomplete record.
 func (r *Recorder) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -256,32 +299,63 @@ func (r *Recorder) Err() error {
 }
 
 // allocatedResourceOf returns the resources a bound Pod holds on its node
-// (research.md section 10.5's allocated_resource, keyed by instance_id). It is the
-// Pod's request as kube-scheduler computes it, so that the record says what the
-// scheduler actually reserved on the node: the sum over the regular containers, or the
-// largest init container if that is bigger, plus the Pod's overhead. It also includes
-// one entry per GPU (gpuAllocatedResourceOf, units/U03.md) if the Pod carries the GPU
-// allocation annotations (decisions.md), regardless of which entry point placed it.
+// (research.md section 10.5's allocated_resource, keyed by instance_id): its request as
+// kube-scheduler computes it (the sum over the regular containers, or the largest init
+// container if that is bigger, plus the Pod's overhead), and the allocation of the
+// adapters' keys. It also checks, for every key of the allocation, that all the Pods on
+// the node together hold no more than the node's capacity, and that the allocation
+// satisfies the Pod's request, whichever scheduler placed the Pod.
 //
-// Neither units/U01.md nor decisions.md models an instance's allocation changing after
-// it is assigned a node, and this pilot's scenarios never resize a running Pod, so the
-// request at bind time is the instance's allocation for the whole run.
-func allocatedResourceOf(pod *corev1.Pod) (map[string]string, error) {
-	allocated := resourceMapOf(resourcehelper.PodRequests(pod, podResourceOptions))
-	gpuAllocated, err := gpuAllocatedResourceOf(pod.GetAnnotations())
+// An instance's allocation does not change after it is assigned a node (evaluator never
+// resizes a running Pod), so the request at bind time is its allocation for the whole run.
+func (r *Recorder) allocatedResourceOf(pod *corev1.Pod) (map[string]string, error) {
+	allocated, err := r.resolver.RecordAllocation(pod)
 	if err != nil {
 		return nil, fmt.Errorf("pod.allocatedResourceOf: %w", err)
 	}
-	if len(gpuAllocated) == 0 {
-		return allocated, nil
+	allocation, err := r.resolver.Allocation(pod)
+	if err != nil {
+		return nil, fmt.Errorf("pod.allocatedResourceOf: %w", err)
 	}
-	if allocated == nil {
-		allocated = make(map[string]string, len(gpuAllocated))
-	}
-	for k, v := range gpuAllocated {
-		allocated[k] = v
+	if err := r.holdAllocation(pod, allocation); err != nil {
+		return allocated, fmt.Errorf("pod.allocatedResourceOf: %w", err)
 	}
 	return allocated, nil
+}
+
+func (r *Recorder) holdAllocation(pod *corev1.Pod, allocation definition.Resources) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	node := pod.Spec.NodeName
+	keys, known := r.nodes[node]
+	if !known {
+		// A node the Recorder was not told about carries no adapter key, so there is
+		// nothing to check an allocation against; any allocation of its own is wrong.
+		keys = nodeKeys{}
+	}
+	if err := r.resolver.Satisfies(pod, allocation, keys.kinds); err != nil {
+		return fmt.Errorf("pod %s on node %q: %w", util.ResourceKeyOf(pod), node, err)
+	}
+	if name, over := r.nodeUsed[node].Add(allocation).FirstExceeding(keys.capacity); over {
+		return fmt.Errorf("pod %s on node %q: the Pods bound there hold %d of %q, more than its capacity %d",
+			util.ResourceKeyOf(pod), node, r.nodeUsed[node].Add(allocation).Get(name), name, keys.capacity.Get(name))
+	}
+	r.nodeUsed[node] = r.nodeUsed[node].Add(allocation)
+	r.heldAllocations[util.ResourceKeyOf(pod).String()] = heldAllocation{node: node, allocation: allocation}
+	return nil
+}
+
+func (r *Recorder) releaseAllocation(key *util.ResourceKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held, ok := r.heldAllocations[key.String()]
+	if !ok {
+		return
+	}
+	delete(r.heldAllocations, key.String())
+	if used, ok := r.nodeUsed[held.node]; ok {
+		r.nodeUsed[held.node] = used.Sub(held.allocation)
+	}
 }
 
 // PodDeleted is called after the fake API server has deleted a Pod.
@@ -297,6 +371,7 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	r.mu.Lock()
 	delete(r.creationOrder, key.String())
 	r.mu.Unlock()
+	r.releaseAllocation(key)
 	virtualDeletedAt := clock.VirtualTime()
 	recordPodVirtualTime(
 		ctx, metricpoint.VirtualDeletedAt, pod,
@@ -338,7 +413,7 @@ func (r *Recorder) recordCompletion(pod *corev1.Pod, startedAt time.Time, hadSta
 		slog.ErrorContext(ctx, "pod.Recorder.recordCompletion: pod had no scheduledAt", "pod", util.ResourceKeyOf(pod))
 		return
 	}
-	cp, err := completedPodOf(pod, startedAt, finishedAt)
+	cp, err := r.completedPodOf(pod, startedAt, finishedAt)
 	if err != nil {
 		wrapped := fmt.Errorf("pod.Recorder.recordCompletion: %w", err)
 		r.setCompletionErr(wrapped)

@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"github.com/pfnet/kube-scheduler-evaluator/internal/resource"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func newTestFakeAPIServer(t *testing.T) kubernetes.Interface {
 	t.Helper()
 	c, err := consts.NewConsts(
 		"tester",
-		[]definition.Scenario{definition.NewScenario("test", 1, func(chan<- definition.Event) {}, nil, definition.RunIdentity{})},
+		[]definition.Scenario{definition.NewScenario("test", 1, func(chan<- definition.Event) {}, definition.RunIdentity{}, definition.KubeSchedulerSpec{})},
 		time.Now(),
 		nil,
 	)
@@ -70,7 +71,11 @@ func newTestFakeAPIServer(t *testing.T) kubernetes.Interface {
 			t.Errorf("record.EndRun: %v", err)
 		}
 	})
-	m.resetFakeCluster(false)
+	resolver, err := resource.NewResolver(nil)
+	if err != nil {
+		t.Fatalf("resource.NewResolver: %v", err)
+	}
+	m.resetFakeCluster(false, resolver)
 	return m.client
 }
 
