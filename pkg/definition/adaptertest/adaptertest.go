@@ -40,8 +40,8 @@ func Check(t T, a definition.Adapter, cases ...Case) {
 	if a.Kind() == "" {
 		t.Errorf("Kind() is empty, want the name of what the adapter is for")
 	}
-	if a.Kind() != a.Kind() {
-		t.Errorf("Kind() answers differently for the same call")
+	if first, second := a.Kind(), a.Kind(); first != second {
+		t.Errorf("Kind() answers %q and then %q for the same call", first, second)
 	}
 	if !slices.Equal(a.OwnedResources(), a.OwnedResources()) {
 		t.Errorf("OwnedResources() answers differently for the same call")

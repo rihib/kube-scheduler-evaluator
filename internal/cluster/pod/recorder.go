@@ -46,13 +46,12 @@ type Recorder struct {
 	tasksCreated       map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
 	jobIDs             map[string]string         // taskID (ReplicaSet UID) -> job_id, of the ReplicaSets the fake API server has stored
 	completionMarked   map[string]struct{}       // pod keys whose next deletion is a "complete", not a "delete"
-	bindErr            error                     // the first error PodScheduled held about a bound Pod's allocation, if any
+	firstErr           error                     // the first error held while recording (a bound Pod's allocation, a request detail, a completion), if any
 	nodes              map[string]nodeKeys       // the adapter keys of each registered node
 	heldAllocations    map[string]heldAllocation // pod key -> the allocation the Pod holds on its node, until it is deleted
 	nodeUsed           map[string]definition.Resources
 	collectCompletions bool                      // whether to build up completedPods (true only for a CustomSchedulerSpec run, cluster.manager.resetFakeCluster)
 	completedPods      []definition.CompletedPod // this run's completions so far, in completion order
-	completionErr      error                     // the first error recordCompletion held, if any
 }
 
 // nodeKeys is the adapter keys of one node, which the Recorder checks allocations against.
@@ -280,8 +279,8 @@ func (r *Recorder) NodeDeregistered(name string) {
 func (r *Recorder) holdErr(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.bindErr == nil {
-		r.bindErr = err
+	if r.firstErr == nil {
+		r.firstErr = err
 	}
 }
 
@@ -292,10 +291,7 @@ func (r *Recorder) holdErr(err error) {
 func (r *Recorder) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.bindErr != nil {
-		return r.bindErr
-	}
-	return r.completionErr
+	return r.firstErr
 }
 
 // allocatedResourceOf returns the resources a bound Pod holds on its node
@@ -383,12 +379,8 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 			if r.consumeCompletionMark(key) {
 				r.recordManager.Complete(taskID, instanceID)
 				// Only a CustomSchedulerSpec run's Scheduler ever reads
-				// ClusterState.Completed, so building it up (and the pod.RequestOf
-				// call inside it, which rejects resources this port does not
-				// understand) is skipped entirely for a kube-scheduler run: otherwise
-				// an existing scenario using a resource this port does not model (such
-				// as reference's nvidia.com/gpu scenarios) would log an error on every
-				// completion of a run that has nothing wrong with it.
+				// ClusterState.Completed, so a kube-scheduler run does not pay for
+				// reading the adapters' request detail of every completed Pod.
 				if r.collectCompletions {
 					r.recordCompletion(pod, scheduledAt, hadScheduledAt, virtualDeletedAt, ctx)
 				}
@@ -402,34 +394,26 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 // recordCompletion appends pod to this run's completed Pods. Both failure cases below are a Recorder invariant broken
 // (a Pod marked complete with no recorded scheduledAt, or an allocation this port
 // cannot read), not a possibility a well-formed run can hit, so the first one holds the
-// run's completionErr for Err to report at StopCluster (the same "hold the first
-// failure, surface it at the end" shape bindErr uses above) instead of silently handing
+// run's firstErr for Err to report at StopCluster (the same "hold the first
+// failure, surface it at the end" shape firstErr uses above) instead of silently handing
 // a Scheduler fewer completions than actually happened.
 func (r *Recorder) recordCompletion(pod *corev1.Pod, startedAt time.Time, hadStartedAt bool, finishedAt time.Time, ctx context.Context) {
 	if !hadStartedAt {
 		err := fmt.Errorf("pod.Recorder.recordCompletion: pod %s has no recorded scheduledAt", util.ResourceKeyOf(pod))
-		r.setCompletionErr(err)
+		r.holdErr(err)
 		slog.ErrorContext(ctx, "pod.Recorder.recordCompletion: pod had no scheduledAt", "pod", util.ResourceKeyOf(pod))
 		return
 	}
 	cp, err := r.completedPodOf(pod, startedAt, finishedAt)
 	if err != nil {
 		wrapped := fmt.Errorf("pod.Recorder.recordCompletion: %w", err)
-		r.setCompletionErr(wrapped)
+		r.holdErr(wrapped)
 		slog.ErrorContext(ctx, "pod.Recorder.recordCompletion: failed to compute the completed pod's request", "pod", util.ResourceKeyOf(pod), "error", err)
 		return
 	}
 	r.mu.Lock()
 	r.completedPods = append(r.completedPods, cp)
 	r.mu.Unlock()
-}
-
-func (r *Recorder) setCompletionErr(err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.completionErr == nil {
-		r.completionErr = err
-	}
 }
 
 // CompletedPods returns this run's completions so far, in completion order

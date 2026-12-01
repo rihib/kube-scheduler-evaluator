@@ -53,7 +53,7 @@ func (d RequestDetail) Decode(v any) error {
 }
 
 // Adapter reads and writes what evaluator does not know about: the adapter's own keys on
-// a Node (one per device, say), the fine-grained shape of a Pod's request, and the
+// a Node (one per item the adapter counts, say), the fine-grained shape of a Pod's request, and the
 // allocation of those keys to a bound Pod. One Adapter is for one kind of thing; a
 // Scenario that has two kinds passes two Adapters.
 //

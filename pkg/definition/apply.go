@@ -37,8 +37,8 @@ func applyBind(s ClusterState, b Bind) (ClusterState, error) {
 	}
 	node := s.Nodes[nodeIndex]
 
-	if err := checkAllocation(s.Adapters, pod, node, b.Allocation); err != nil {
-		return ClusterState{}, err
+	if err := SatisfyAll(s.Adapters, pod.Details, node.KeyKinds, b.Allocation); err != nil {
+		return ClusterState{}, fmt.Errorf("definition.Apply: %w: pod %s on node %q: %w", ErrInvalidDecision, podName(pod.Key), node.Name, err)
 	}
 	if err := checkPlacementConstraints(pod, node); err != nil {
 		return ClusterState{}, err
@@ -66,28 +66,44 @@ func applyBind(s ClusterState, b Bind) (ClusterState, error) {
 	return out, nil
 }
 
-// checkAllocation checks what is wrong with the decision itself: a key the node does not
-// have, a negative quantity, or an allocation the adapter that reads the Pod's request
-// does not accept.
-func checkAllocation(adapters []Adapter, pod PendingPod, node Node, allocation Resources) error {
+// SplitByKind divides allocation by the Kind of the adapter that owns each key, told by
+// keyKinds. It fails for a key keyKinds does not name, and for a negative quantity.
+func SplitByKind(allocation Resources, keyKinds map[string]string) (map[string]Resources, error) {
 	byKind := make(map[string]map[string]int64)
 	for _, name := range allocation.Names() {
-		kind, ok := node.KeyKinds[name]
+		kind, ok := keyKinds[name]
 		if !ok {
-			return fmt.Errorf("definition.Apply: %w: pod %s is allocated %q, which node %q does not have", ErrInvalidDecision, podName(pod.Key), name, node.Name)
+			return nil, fmt.Errorf("the allocation names %q, which the node does not have", name)
 		}
 		qty := allocation.Get(name)
 		if qty < 0 {
-			return fmt.Errorf("definition.Apply: %w: pod %s is allocated %d of %q", ErrInvalidDecision, podName(pod.Key), qty, name)
+			return nil, fmt.Errorf("the allocation holds %d of %q", qty, name)
 		}
 		if byKind[kind] == nil {
 			byKind[kind] = make(map[string]int64)
 		}
 		byKind[kind][name] = qty
 	}
+	out := make(map[string]Resources, len(byKind))
+	for kind, quantities := range byKind {
+		out[kind] = NewResources(quantities)
+	}
+	return out, nil
+}
+
+// SatisfyAll asks every adapter whether its part of allocation (see SplitByKind) satisfies
+// the request detail it read (details, keyed by Kind). An adapter with no keys in the
+// allocation is asked too, with the zero Resources, so that it can refuse an allocation
+// that is missing. Apply and the evaluator's check of the Pods kube-scheduler bound both
+// decide through this function.
+func SatisfyAll(adapters []Adapter, details map[string]RequestDetail, keyKinds map[string]string, allocation Resources) error {
+	byKind, err := SplitByKind(allocation, keyKinds)
+	if err != nil {
+		return err
+	}
 	for _, a := range adapters {
-		if err := a.Satisfies(pod.Details[a.Kind()], NewResources(byKind[a.Kind()])); err != nil {
-			return fmt.Errorf("definition.Apply: %w: the allocation of pod %s does not satisfy its %s request: %w", ErrInvalidDecision, podName(pod.Key), a.Kind(), err)
+		if err := a.Satisfies(details[a.Kind()], byKind[a.Kind()]); err != nil {
+			return fmt.Errorf("the allocation does not satisfy the %s request: %w", a.Kind(), err)
 		}
 	}
 	return nil

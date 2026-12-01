@@ -25,7 +25,7 @@ var PodResourcesOptions = resourcehelper.PodResourcesOptions{SkipPodLevelResourc
 // Resolver reads the resources of Nodes and Pods through a fixed set of adapters.
 type Resolver struct {
 	adapters []definition.Adapter
-	owned    map[string]struct{}
+	owned    map[string]string // resource name -> Kind of the adapter that takes it over
 	// recordDetail is false only for the stand-in adapter used when the Scenario passes
 	// none: such a run's record has no request_detail.
 	recordDetail bool
@@ -40,7 +40,7 @@ func NewResolver(adapters []definition.Adapter) (*Resolver, error) {
 		adapters = []definition.Adapter{NewAnnotationAdapter()}
 		recordDetail = false
 	}
-	r := &Resolver{adapters: adapters, owned: map[string]struct{}{}, recordDetail: recordDetail}
+	r := &Resolver{adapters: adapters, owned: map[string]string{}, recordDetail: recordDetail}
 	kinds := map[string]struct{}{}
 	for _, a := range adapters {
 		kind := a.Kind()
@@ -52,27 +52,13 @@ func NewResolver(adapters []definition.Adapter) (*Resolver, error) {
 		}
 		kinds[kind] = struct{}{}
 		for _, name := range a.OwnedResources() {
-			if other, taken := r.ownerOf(name); taken {
+			if other, taken := r.owned[name]; taken {
 				return nil, fmt.Errorf("resource.NewResolver: the resource %q is taken over by both the %q and the %q adapter", name, other, kind)
 			}
-			r.owned[name] = struct{}{}
+			r.owned[name] = kind
 		}
 	}
 	return r, nil
-}
-
-func (r *Resolver) ownerOf(name string) (string, bool) {
-	if _, ok := r.owned[name]; !ok {
-		return "", false
-	}
-	for _, a := range r.adapters {
-		for _, n := range a.OwnedResources() {
-			if n == name {
-				return a.Kind(), true
-			}
-		}
-	}
-	return "", false
 }
 
 // Adapters returns the adapters of the run.
@@ -230,48 +216,29 @@ func (r *Resolver) RecordAllocation(p *corev1.Pod) (map[string]string, error) {
 // Satisfies asks each adapter whether the part of allocation that holds its keys (told by
 // keyKinds) satisfies what it reads from p.
 func (r *Resolver) Satisfies(p *corev1.Pod, allocation definition.Resources, keyKinds map[string]string) error {
-	byKind := map[string]map[string]int64{}
-	for _, name := range allocation.Names() {
-		kind, ok := keyKinds[name]
-		if !ok {
-			return fmt.Errorf("resource.Resolver.Satisfies: the allocation names %q, which the node does not have", name)
-		}
-		if byKind[kind] == nil {
-			byKind[kind] = map[string]int64{}
-		}
-		byKind[kind][name] = allocation.Get(name)
+	details, err := r.PodDetails(p)
+	if err != nil {
+		return fmt.Errorf("resource.Resolver.Satisfies: %w", err)
 	}
-	for _, a := range r.adapters {
-		detail, err := a.RequestDetail(p)
-		if err != nil {
-			return fmt.Errorf("resource.Resolver.Satisfies: the %q adapter: %w", a.Kind(), err)
-		}
-		if err := a.Satisfies(detail, definition.NewResources(byKind[a.Kind()])); err != nil {
-			return fmt.Errorf("resource.Resolver.Satisfies: the allocation does not satisfy the %q request: %w", a.Kind(), err)
-		}
+	if err := definition.SatisfyAll(r.adapters, details, keyKinds, allocation); err != nil {
+		return fmt.Errorf("resource.Resolver.Satisfies: %w", err)
 	}
 	return nil
 }
 
-// WriteAllocation has each adapter write the part of allocation that holds its keys
-// (told by keyKinds) to b.
+// WriteAllocation has each adapter that has keys in allocation write its part (told by
+// keyKinds) to b.
 func (r *Resolver) WriteAllocation(b *corev1.Binding, allocation definition.Resources, keyKinds map[string]string) error {
-	byKind := map[string]map[string]int64{}
-	for _, name := range allocation.Names() {
-		kind, ok := keyKinds[name]
-		if !ok {
-			return fmt.Errorf("resource.Resolver.WriteAllocation: the allocation names %q, which the node does not have", name)
-		}
-		if byKind[kind] == nil {
-			byKind[kind] = map[string]int64{}
-		}
-		byKind[kind][name] = allocation.Get(name)
+	byKind, err := definition.SplitByKind(allocation, keyKinds)
+	if err != nil {
+		return fmt.Errorf("resource.Resolver.WriteAllocation: %w", err)
 	}
 	for _, a := range r.adapters {
-		if byKind[a.Kind()] == nil {
+		part, ok := byKind[a.Kind()]
+		if !ok {
 			continue
 		}
-		if err := a.WriteAllocation(b, definition.NewResources(byKind[a.Kind()])); err != nil {
+		if err := a.WriteAllocation(b, part); err != nil {
 			return fmt.Errorf("resource.Resolver.WriteAllocation: the %q adapter: %w", a.Kind(), err)
 		}
 	}

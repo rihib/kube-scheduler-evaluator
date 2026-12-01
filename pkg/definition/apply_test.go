@@ -415,3 +415,23 @@ func TestApply_AnUnschedulableNodeTakesAPodThatToleratesIt(t *testing.T) {
 		t.Errorf("Apply: unexpected error %v", err)
 	}
 }
+
+func TestSplitByKind_DividesTheAllocationByTheKindOfEachKey(t *testing.T) {
+	got, err := SplitByKind(res(map[string]int64{"a/0": 1, "b/0": 2, "a/1": 3}), map[string]string{"a/0": "a", "a/1": "a", "b/0": "b"})
+	if err != nil {
+		t.Fatalf("SplitByKind: %v", err)
+	}
+	if got["a"] != res(map[string]int64{"a/0": 1, "a/1": 3}) || got["b"] != res(map[string]int64{"b/0": 2}) || len(got) != 2 {
+		t.Errorf("SplitByKind = %v, want a: a/0=1 a/1=3 and b: b/0=2", got)
+	}
+}
+
+func TestSplitByKind_RejectsAKeyWithoutAKindAndANegativeQuantity(t *testing.T) {
+	kinds := map[string]string{"a/0": "a"}
+	if _, err := SplitByKind(res(map[string]int64{"unknown": 1}), kinds); err == nil {
+		t.Errorf("SplitByKind returned no error for a key with no kind")
+	}
+	if _, err := SplitByKind(res(map[string]int64{"a/0": -1}), kinds); err == nil {
+		t.Errorf("SplitByKind returned no error for a negative quantity")
+	}
+}

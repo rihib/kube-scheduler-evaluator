@@ -40,7 +40,12 @@ func NewResources(quantities map[string]int64) Resources {
 
 // Get returns the quantity of name, 0 if there is none.
 func (r Resources) Get(name string) int64 {
-	return r.Map()[name]
+	for _, kv := range r.pairs() {
+		if kv.name == name {
+			return kv.quantity
+		}
+	}
+	return 0
 }
 
 // Names returns the names that have a non-zero quantity, in sorted order.
