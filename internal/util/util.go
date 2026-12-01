@@ -2,6 +2,7 @@ package util
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -12,6 +13,21 @@ import (
 )
 
 type RetryableFunc func() error
+
+// permanentError marks an error that trying again cannot fix.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string { return e.err.Error() }
+func (e permanentError) Unwrap() error { return e.err }
+
+// Permanent marks err as one WithRetry must not retry: the same call would fail the same
+// way (a node the adapters cannot read, say).
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return permanentError{err: err}
+}
 
 func WithRetry(
 	ctx context.Context, caller string,
@@ -25,7 +41,8 @@ func WithRetry(
 		if err == nil {
 			return nil
 		}
-		if i == maxAttempts-1 {
+		var permanent permanentError
+		if i == maxAttempts-1 || errors.As(err, &permanent) {
 			break
 		}
 		slog.WarnContext(

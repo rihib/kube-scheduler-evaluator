@@ -11,6 +11,7 @@ import (
 	"github.com/pfnet/kube-scheduler-evaluator/internal/cluster/pod"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/record"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/resource"
+	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -181,7 +182,8 @@ func prependNodeRecordReactor(client *fakeclientset.Clientset, recordManager rec
 		if created, ok := ret.(*corev1.Node); ok {
 			node, nodeErr := resolver.Node(created)
 			if nodeErr != nil {
-				return handled, ret, nodeErr
+				// What the adapters read from the node does not change by trying again.
+				return handled, ret, util.Permanent(nodeErr)
 			}
 			recorder.NodeRegistered(created.Name, node)
 			recordManager.RegisterNode(created.Name, node.Record, attributeOf(created))
