@@ -70,6 +70,25 @@ func (m *manager) ProcessEvent(ctx context.Context, e event.Event) error {
 			return err
 		}
 	case definition.EventTypeDelete:
+		if obj.GetKind() == "ReplicaSet" {
+			if err := util.WithRetry(
+				ctx, "cluster.ProcessEvent.deleteReplicaSet",
+				3, 15*time.Second,
+				func() error { return m.deleteReplicaSetWithPods(ctx, obj) },
+			); err != nil {
+				return fmt.Errorf(
+					"cluster.ProcessEvent: failed to delete object %s after retries: %w",
+					util.ResourceKeyOf(obj).String(), err,
+				)
+			}
+			slog.InfoContext(
+				ctx, "deleted replicaset and its pods",
+				"eventType", e.EventType(),
+				"object", util.ResourceKeyOf(obj),
+				"virtualTimestamp", e.VirtualTimestamp(),
+			)
+			break
+		}
 		ownerRef := metav1.GetControllerOf(obj)
 		// If the object to be deleted is not a Pod or does not have an owner,
 		// delete it directly.

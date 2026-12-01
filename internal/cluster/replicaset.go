@@ -4,9 +4,44 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+// deleteReplicaSetWithPods deletes the ReplicaSet that obj names, and then the Pods it
+// controls. The fake API server has no garbage collector, so the Pods have to be deleted
+// by hand; the ReplicaSet goes first so that syncReplicaSet does not create them again.
+// A ReplicaSet that is already gone is not an error: the delete event may be sent again.
+func (m *manager) deleteReplicaSetWithPods(ctx context.Context, obj *unstructured.Unstructured) error {
+	rs, err := m.client.AppsV1().ReplicaSets(obj.GetNamespace()).Get(ctx, obj.GetName(), metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		slog.WarnContext(ctx, "replicaset not found, might be already deleted", "object", util.ResourceKeyOf(obj))
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := m.client.AppsV1().ReplicaSets(rs.Namespace).Delete(ctx, rs.Name, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
+		return err
+	}
+	pods, err := m.client.CoreV1().Pods(rs.Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, pod := range pods.Items {
+		controller := metav1.GetControllerOf(&pod)
+		if controller == nil || controller.UID != rs.UID {
+			continue
+		}
+		if err := m.client.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
 
 func (m *manager) syncReplicaSet(ctx context.Context) error {
 	replicasets, err := m.client.AppsV1().ReplicaSets("").List(ctx, metav1.ListOptions{})
