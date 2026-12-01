@@ -181,6 +181,10 @@ func testIdentity() definition.RunIdentity {
 		InputSeed:        "seed-1",
 		Rho:              1.1,
 		SchedulerProfile: "LeastAllocated",
+		InputID:          "input-v1",
+		Seed:             "seed-1",
+		CallerCommit:     "caller-commit-abc",
+		Params:           map[string]string{"load": "1.1", "shrink": "0.05"},
 	}
 }
 

@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,5 +134,84 @@ func TestRun_FailsWhenRecordOutputDirIsUnwritable(t *testing.T) {
 	defer cancel()
 	if code := eval.Run(ctx); code == 0 {
 		t.Fatalf("evaluator.Run: expected a non-zero exit code when the record output dir is unwritable, got 0")
+	}
+}
+
+// TestRun_RecordHeaderCarriesTheCallersKeyValuesAndTheEvaluatorsOwnVersion covers the
+// first line of a really written record: the key-values, the input's identifier, the
+// seed and the commit that the caller passes in are copied as given, and the version of
+// the evaluator comes from the real build (in this repository's own test binary, the
+// commit that git reports).
+func TestRun_RecordHeaderCarriesTheCallersKeyValuesAndTheEvaluatorsOwnVersion(t *testing.T) {
+	dir := t.TempDir()
+	cfg := WithConfig(
+		testUserID, "", "", "", false, slog.LevelError,
+		WithRecordOutputDir(dir),
+	)
+	eval, err := New(
+		cfg,
+		WithMetricStores(),
+		WithScenario("integration", 1, func(ch chan<- definition.Event) {
+			ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+		}, nil, testIdentity()),
+	)
+	if err != nil {
+		t.Fatalf("evaluator.New: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if code := eval.Run(ctx); code != 0 {
+		t.Fatalf("evaluator.Run: exit code %d", code)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("want exactly one record file in %s, got %v (err: %v)", dir, entries, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+	if err != nil {
+		t.Fatalf("failed to read the record file: %v", err)
+	}
+	var header struct {
+		Input struct {
+			ID     string            `json:"id"`
+			Seed   string            `json:"seed"`
+			Params map[string]string `json:"params"`
+		} `json:"input"`
+		Execution struct {
+			EvaluatorVersion string `json:"evaluator_version"`
+			CallerCommit     string `json:"caller_commit"`
+			Hardware         string `json:"hardware"`
+		} `json:"execution"`
+		Scheduler struct {
+			Kind    string `json:"kind"`
+			Profile string `json:"profile"`
+		} `json:"scheduler"`
+	}
+	if err := json.Unmarshal([]byte(strings.SplitN(string(data), "\n", 2)[0]), &header); err != nil {
+		t.Fatalf("the header line is not valid JSON: %v", err)
+	}
+
+	head, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("git rev-parse HEAD: %v", err)
+	}
+	if got, want := header.Execution.EvaluatorVersion, strings.TrimSpace(string(head)); got != want {
+		t.Errorf("execution.evaluator_version = %q, want the repository's HEAD %q", got, want)
+	}
+	if header.Input.ID != "input-v1" || header.Input.Seed != "seed-1" {
+		t.Errorf("input.id, input.seed = %q, %q, want input-v1, seed-1", header.Input.ID, header.Input.Seed)
+	}
+	if got := header.Input.Params; len(got) != 2 || got["load"] != "1.1" || got["shrink"] != "0.05" {
+		t.Errorf("input.params = %v, want load=1.1 and shrink=0.05", got)
+	}
+	if header.Execution.CallerCommit != "caller-commit-abc" {
+		t.Errorf("execution.caller_commit = %q, want caller-commit-abc", header.Execution.CallerCommit)
+	}
+	if header.Execution.Hardware == "" {
+		t.Errorf("execution.hardware is empty, want the machine's description")
+	}
+	if header.Scheduler.Kind != "kube-scheduler" || header.Scheduler.Profile != "LeastAllocated" {
+		t.Errorf("scheduler = %+v, want kind kube-scheduler and profile LeastAllocated", header.Scheduler)
 	}
 }

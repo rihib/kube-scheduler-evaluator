@@ -11,4 +11,9 @@ type RunIdentity struct {
 	InputSeed        string  // The seed used to produce this input version.
 	Rho              float64 // The target load factor (ρ) of this input version.
 	SchedulerProfile string  // A description of the scheduler profile configuration used for this run.
+
+	InputID      string            // Identifies the input this run was given.
+	Seed         string            // The random seed the caller used to produce the input.
+	CallerCommit string            // The commit of the caller's program that runs this evaluation.
+	Params       map[string]string // The input's and the settings' key-values; the evaluator does not read them.
 }
