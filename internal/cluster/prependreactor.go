@@ -10,6 +10,7 @@ import (
 	jsonpatch "github.com/evanphx/json-patch"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/cluster/pod"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/record"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -135,6 +136,26 @@ func prependPodRecordReactor(client *fakeclientset.Clientset, recorder *pod.Reco
 		}
 		if deleted, ok := obj.(*corev1.Pod); ok {
 			recorder.PodDeleted(deleted)
+		}
+		return handled, ret, err
+	})
+}
+
+// prependReplicaSetRecordReactor tells recorder about every ReplicaSet the fake API server
+// stores, so that it can tell which job the ReplicaSet's Pod belongs to. It must run after
+// the creation reactor for "replicasets", which sets the UID of a new ReplicaSet.
+func prependReplicaSetRecordReactor(client *fakeclientset.Clientset, recorder *pod.Recorder) {
+	objectReaction := k8stesting.ObjectReaction(client.Tracker())
+	client.PrependReactor("create", "replicasets", func(action k8stesting.Action) (handled bool, ret runtime.Object, err error) {
+		if action.GetSubresource() != "" {
+			return false, nil, nil
+		}
+		handled, ret, err = objectReaction(action)
+		if err != nil {
+			return handled, ret, err
+		}
+		if created, ok := ret.(*appsv1.ReplicaSet); ok {
+			recorder.ReplicaSetCreated(created)
 		}
 		return handled, ret, err
 	})

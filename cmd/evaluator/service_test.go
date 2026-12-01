@@ -24,6 +24,18 @@ func testServiceReplicaSet(name string) *appsv1.ReplicaSet {
 	return rs
 }
 
+// taskCreations returns the create_task lines that carry a task's immutable state, one
+// per task.
+func taskCreations(lines []map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, l := range findTransitions(lines, "create_task", "") {
+		if _, ok := l["task_immutable"]; ok {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 func parseVirtualTime(t *testing.T, line map[string]any) time.Time {
 	t.Helper()
 	s, _ := line["time"].(string)
@@ -117,7 +129,7 @@ func TestRun_ReplicaSetsOfTheSameOwnerShareAJobID(t *testing.T) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, ownedBy(testReplicaSet("worker-b", "1", 0, time.Second), "owner-uid"), 0)
 	})
 
-	creates := findTransitions(lines, "create_task", "")
+	creates := taskCreations(lines)
 	if len(creates) != 2 {
 		t.Fatalf("create_task records = %v, want 2", creates)
 	}
@@ -147,7 +159,7 @@ func TestRun_AReplicaSetWithoutAnOwnerIsItsOwnJob(t *testing.T) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
 	})
 
-	creates := findTransitions(lines, "create_task", "")
+	creates := taskCreations(lines)
 	if len(creates) != 1 {
 		t.Fatalf("create_task records = %v, want 1", creates)
 	}
@@ -167,7 +179,7 @@ func TestRun_AReplicaSetWhoseOwnerIsNotAControllerIsItsOwnJob(t *testing.T) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
 	})
 
-	creates := findTransitions(lines, "create_task", "")
+	creates := taskCreations(lines)
 	if len(creates) != 1 {
 		t.Fatalf("create_task records = %v, want 1", creates)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/pfnet/kube-scheduler-evaluator/internal/record"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	resourcehelper "k8s.io/component-helpers/resource"
@@ -40,6 +41,7 @@ type Recorder struct {
 	creationOrder      map[string]uint64
 	nextOrder          uint64
 	tasksCreated       map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
+	jobIDs             map[string]string         // taskID (ReplicaSet UID) -> job_id, of the ReplicaSets the fake API server has stored
 	completionMarked   map[string]struct{}       // pod keys whose next deletion is a "complete", not a "delete"
 	bindErr            error                     // the first error PodScheduled held computing a bound Pod's allocation, if any
 	collectCompletions bool                      // whether to build up completedPods (true only for a CustomSchedulerSpec run, cluster.manager.resetFakeCluster)
@@ -56,6 +58,7 @@ func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager re
 		runCtx:             context.Background(),
 		creationOrder:      make(map[string]uint64),
 		tasksCreated:       make(map[string]struct{}),
+		jobIDs:             make(map[string]string),
 		completionMarked:   make(map[string]struct{}),
 		collectCompletions: collectCompletions,
 	}
@@ -90,6 +93,21 @@ func (r *Recorder) logContext() context.Context {
 	return r.runCtx
 }
 
+// ReplicaSetCreated is called after the fake API server has stored a new ReplicaSet. The
+// ReplicaSet is the task of its Pod, and its job is the object that controls it, so that
+// ReplicaSets with the same controller are the tasks of one job. The controller does not
+// have to exist in the fake API server: only the owner reference is read. A ReplicaSet
+// that nothing controls is a job of its own.
+func (r *Recorder) ReplicaSetCreated(rs *appsv1.ReplicaSet) {
+	jobID := string(rs.UID)
+	if controller := metav1.GetControllerOf(rs); controller != nil {
+		jobID = string(controller.UID)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.jobIDs[string(rs.UID)] = jobID
+}
+
 // PodCreated is called after the fake API server has stored a new Pod.
 func (r *Recorder) PodCreated(pod *corev1.Pod) {
 	key := util.ResourceKeyOf(pod).String()
@@ -105,8 +123,8 @@ func (r *Recorder) PodCreated(pod *corev1.Pod) {
 }
 
 // recordTaskCreation records create_task for a task's first instance, or recreate for
-// a later one (research.md section 11.1.1). The task is the Pod's owning ReplicaSet
-// (units/U01.md): a Pod without one is not part of this experiment's model and is skipped.
+// a later one (research.md section 11.1.1). The task is the Pod's owning ReplicaSet: a Pod
+// without one is not part of the evaluation model and is skipped.
 func (r *Recorder) recordTaskCreation(pod *corev1.Pod) {
 	if r.recordManager == nil {
 		return
@@ -127,16 +145,21 @@ func (r *Recorder) recordTaskCreation(pod *corev1.Pod) {
 		r.recordManager.Recreate(taskID, instanceID)
 		return
 	}
-	r.recordManager.CreateTask(taskID, instanceID, taskImmutableOf(pod, taskID))
+	r.mu.Lock()
+	jobID, ok := r.jobIDs[taskID]
+	r.mu.Unlock()
+	if !ok {
+		// A Pod whose controller is not a ReplicaSet the fake API server stored: its
+		// controller is a job of its own.
+		jobID = taskID
+	}
+	r.recordManager.CreateTask(taskID, instanceID, taskImmutableOf(pod, jobID))
 }
 
 // taskImmutableOf maps a Pod's spec to the task's immutable state (research.md section
-// 10.2). job_id is set to taskID, because this experiment maps one openb row to one job
-// containing exactly one task (units/U01.md), so job and task are in a 1:1
-// correspondence and no separate job object exists to carry its own identifier. taskID
-// is a parameter rather than derived again from pod here, because every caller already
-// has it from the owner reference it required to call this function at all.
-func taskImmutableOf(pod *corev1.Pod, taskID string) record.TaskImmutable {
+// 10.2). jobID is a parameter rather than derived from pod here: it comes from the
+// ReplicaSet that controls the Pod, which the Pod itself does not carry.
+func taskImmutableOf(pod *corev1.Pod, jobID string) record.TaskImmutable {
 	var priority int32
 	if pod.Spec.Priority != nil {
 		priority = *pod.Spec.Priority
@@ -151,7 +174,7 @@ func taskImmutableOf(pod *corev1.Pod, taskID string) record.TaskImmutable {
 	return record.TaskImmutable{
 		Owner:               "", // Kubernetes has no attribute for this (research.md section 10.2).
 		Group:               pod.Namespace,
-		JobID:               taskID,
+		JobID:               jobID,
 		ResourceRequest:     resourceMapOf(resourcehelper.PodRequests(pod, podResourceOptions)),
 		ResourceLimit:       resourceMapOf(resourcehelper.PodLimits(pod, podResourceOptions)),
 		PlacementConstraint: constraint,

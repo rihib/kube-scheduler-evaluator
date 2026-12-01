@@ -109,6 +109,7 @@ func (m *manager) resetFakeCluster(collectCompletions bool) {
 	// PrependReactor puts a reactor in front of the chain, so the reactors registered later run earlier.
 	rv := &resourceVersionStamper{}
 	prependPodRecordReactor(fakeClient, m.podRecorder)
+	prependReplicaSetRecordReactor(fakeClient, m.podRecorder)
 	prependNodeRecordReactor(fakeClient, m.recordManager)
 	prependObjectCreationReactor(fakeClient, "nodes", rv)
 	prependObjectCreationReactor(fakeClient, "pods", rv)
