@@ -115,7 +115,11 @@ func (m *manager) Run(ctx context.Context) (err error) {
 							ctx, "there are remaining pods after finish event, retrying",
 							"retryCount", retryCount,
 						)
-						time.Sleep(backoff)
+						select {
+						case <-ctx.Done():
+							return ctx.Err()
+						case <-time.After(backoff):
+						}
 						retryCount++
 						backoff *= 2
 						continue

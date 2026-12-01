@@ -1,11 +1,14 @@
 package evaluator
 
 import (
+	"context"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -186,4 +189,77 @@ func TestRun_AReplicaSetWhoseOwnerIsNotAControllerIsItsOwnJob(t *testing.T) {
 	if imm, _ := creates[0]["task_immutable"].(map[string]any); imm["job_id"] != "own-uid" {
 		t.Errorf("job_id = %v, want the ReplicaSet's own uid own-uid", imm["job_id"])
 	}
+}
+
+// 載せる余地が無いノードで Pending のまま終わる、実行時間の無い Pod があっても、run は失敗しない。
+func TestRun_APodWithoutExecutionDurationMayStayPendingWhenTheRunEnds(t *testing.T) {
+	tooBig := testServiceReplicaSet("too-big")
+	tooBig.Spec.Template.Spec.Containers[0].Resources.Requests["cpu"] = resource.MustParse("8")
+	tooBig.Spec.Template.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("8")
+	lines := runEvaluator(t, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, tooBig, 0)
+	})
+
+	for _, op := range []string{"start", "complete", "delete"} {
+		if got := findTransitions(lines, op, ""); len(got) != 0 {
+			t.Errorf("%s records = %v, want none: the Pod was never placed", op, got)
+		}
+	}
+}
+
+// 実行時間のある Pod が置かれないまま終わりのイベントに着いたら、run は失敗する。
+// 終わりのイベントでの再試行は長く待つので、待つ間に ctx が切れて失敗しても、
+// 失敗になること（成功しないこと）は確かめられる。
+func TestRun_FailsWhenAPodWithExecutionDurationIsStillThereAtTheEnd(t *testing.T) {
+	tooBig := testReplicaSet("too-big", "8", 0, time.Minute)
+	w := &fakeRecordWriter{}
+	scenario := WithScenario("test", 1, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, tooBig, 0)
+	}, nil, testIdentity())
+	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError, fakeRecordOptions(w)...)
+	eval, err := New(cfg, WithMetricStores(), scenario)
+	if err != nil {
+		t.Fatalf("evaluator.New: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	if code := eval.Run(ctx); code == 0 {
+		t.Errorf("evaluator.Run: exit code 0, want a failure: a Pod with an execution duration was never placed")
+	}
+}
+
+// ReplicaSet を消すと、その ReplicaSet の Pod だけが消え、同じ名前空間のほかのサービスは動き続ける。
+func TestRun_DeletingAReplicaSetDeletesOnlyItsOwnPods(t *testing.T) {
+	gone, kept := testServiceReplicaSet("gone"), testServiceReplicaSet("kept")
+	gone.UID, kept.UID = "uid-gone", "uid-kept"
+	lines := runEvaluator(t, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, gone, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, kept, 0)
+		ch <- definition.NewEvent(definition.EventTypeDelete, gone.DeepCopy(), 10*time.Second)
+	})
+
+	deletes := findTransitions(lines, "delete", "")
+	if len(deletes) == 0 {
+		t.Fatalf("no delete record in %v", lines)
+	}
+	for _, d := range deletes {
+		if d["task_id"] != "uid-gone" {
+			t.Errorf("delete record %v, want only the deleted ReplicaSet's task uid-gone", d)
+		}
+	}
+}
+
+// すでに無い ReplicaSet を消すイベントは、失敗にならない。
+func TestRun_DeletingAReplicaSetThatIsAlreadyGoneIsNotAnError(t *testing.T) {
+	service := testServiceReplicaSet("service")
+	runEvaluator(t, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, service, 0)
+		ch <- definition.NewEvent(definition.EventTypeDelete, service.DeepCopy(), 10*time.Second)
+		ch <- definition.NewEvent(definition.EventTypeDelete, service.DeepCopy(), 10*time.Second)
+	})
 }

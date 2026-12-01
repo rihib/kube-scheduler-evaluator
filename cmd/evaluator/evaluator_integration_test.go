@@ -218,8 +218,8 @@ func TestRun_RecordHeaderCarriesTheCallersKeyValuesAndTheEvaluatorsOwnVersion(t 
 
 // TestRun_WritesTheDeletionOfAServiceThatTheScenarioDeletes covers a Pod without an
 // execution duration, deleted by the scenario: the really written record ends its
-// instance with delete, not complete, and the run succeeds although no deadline or
-// execution duration is given.
+// instance with delete, not complete, and the run succeeds although no execution
+// duration is given.
 func TestRun_WritesTheDeletionOfAServiceThatTheScenarioDeletes(t *testing.T) {
 	dir := t.TempDir()
 	cfg := WithConfig(
