@@ -215,3 +215,56 @@ func TestRun_RecordHeaderCarriesTheCallersKeyValuesAndTheEvaluatorsOwnVersion(t 
 		t.Errorf("scheduler = %+v, want kind kube-scheduler and profile LeastAllocated", header.Scheduler)
 	}
 }
+
+// TestRun_WritesTheDeletionOfAServiceThatTheScenarioDeletes covers a Pod without an
+// execution duration, deleted by the scenario: the really written record ends its
+// instance with delete, not complete, and the run succeeds although no deadline or
+// execution duration is given.
+func TestRun_WritesTheDeletionOfAServiceThatTheScenarioDeletes(t *testing.T) {
+	dir := t.TempDir()
+	cfg := WithConfig(
+		testUserID, "", "", "", false, slog.LevelError,
+		WithRecordOutputDir(dir),
+	)
+	service := testServiceReplicaSet("service")
+	eval, err := New(
+		cfg,
+		WithMetricStores(),
+		WithScenario("integration", 1, func(ch chan<- definition.Event) {
+			ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+			ch <- definition.NewEvent(definition.EventTypeCreate, service, 0)
+			ch <- definition.NewEvent(definition.EventTypeDelete, service.DeepCopy(), 100*time.Second)
+		}, nil, testIdentity()),
+	)
+	if err != nil {
+		t.Fatalf("evaluator.New: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if code := eval.Run(ctx); code != 0 {
+		t.Fatalf("evaluator.Run: exit code %d", code)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("want exactly one record file in %s, got %v (err: %v)", dir, entries, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+	if err != nil {
+		t.Fatalf("failed to read the record file: %v", err)
+	}
+	var lines []map[string]any
+	for _, raw := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("line %q is not valid JSON: %v", raw, err)
+		}
+		lines = append(lines, line)
+	}
+	if got := findTransitions(lines, "delete", ""); len(got) == 0 {
+		t.Errorf("no delete record in the written file: %v", lines)
+	}
+	if got := findTransitions(lines, "complete", ""); len(got) != 0 {
+		t.Errorf("complete records = %v, want none", got)
+	}
+}

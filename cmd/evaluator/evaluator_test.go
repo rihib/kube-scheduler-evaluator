@@ -116,9 +116,6 @@ func testReplicaSet(namePrefix, podCPU string, priority int32, executionDuration
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: namePrefix + "-",
 			Namespace:    "default",
-			Annotations: map[string]string{
-				definition.DeadlineDurationAnnotationKey(testUserID): "1h",
-			},
 		},
 		Spec: appsv1.ReplicaSetSpec{
 			Replicas: ptr.To[int32](1),
