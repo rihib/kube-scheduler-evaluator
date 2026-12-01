@@ -6,13 +6,11 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	evresource "github.com/pfnet/kube-scheduler-evaluator/internal/resource"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -147,27 +145,6 @@ func testReplicaSet(namePrefix, podCPU string, priority int32, executionDuration
 		},
 	}
 	rs.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
-	return rs
-}
-
-// testGPUNode is testNode with the GPU annotation decisions.md names for a Node
-// (units/U03.md): CountAnnotationKey, naming how many GPUs it has.
-func testGPUNode(cpu, mem string, gpuCount int) *corev1.Node {
-	node := testNode(cpu, mem)
-	node.Annotations = map[string]string{
-		evresource.CountAnnotationKey: strconv.Itoa(gpuCount),
-	}
-	return node
-}
-
-// testGPUReplicaSet is testReplicaSet with the GPU annotations (decisions.md) that a
-// scheduler (the kube-scheduler plugin, or the new entry point that units/U03.md
-// expects to share the same recording path) sets on a Pod it has already placed on the
-// GPUs named by index (e.g. "0" or "0-1"), each holding the share milli names.
-func testGPUReplicaSet(namePrefix, podCPU string, priority int32, executionDuration time.Duration, milli, index string) *appsv1.ReplicaSet {
-	rs := testReplicaSet(namePrefix, podCPU, priority, executionDuration)
-	rs.Spec.Template.Annotations[evresource.MilliAnnotationKey] = milli
-	rs.Spec.Template.Annotations[evresource.IndexAnnotationKey] = index
 	return rs
 }
 
@@ -855,124 +832,40 @@ func TestRun_RecordsThePodsPriorityAndNodeSelector(t *testing.T) {
 	}
 }
 
-// TestRun_RegistersPerGPUNodeCapacity covers a GPU Node (units/U03.md): register_node's
-// resource_capacity must carry one entry per GPU (gpuCapacityMilli each), alongside the
-// Node's ordinary cpu/memory capacity, not just the ordinary capacity on its own.
-func TestRun_RegistersPerGPUNodeCapacity(t *testing.T) {
-	lines := runEvaluator(t, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 2), 0)
-	})
-
-	capacityRecords := findTransitions(lines, "register_node", "")
-	var after map[string]any
-	for _, r := range capacityRecords {
-		if r["state"] == "resource_capacity" {
-			after, _ = r["after"].(map[string]any)
-			break
-		}
-	}
-	if after == nil {
-		t.Fatalf("no register_node resource_capacity record found in %v", capacityRecords)
-	}
-	if after["cpu"] != "4" {
-		t.Errorf("registered node cpu capacity = %v, want 4 (the per-GPU entries must not replace the ordinary capacity)", after["cpu"])
-	}
-	if after["gpu-0"] != "1000" {
-		t.Errorf("registered node gpu-0 capacity = %v, want 1000", after["gpu-0"])
-	}
-	if after["gpu-1"] != "1000" {
-		t.Errorf("registered node gpu-1 capacity = %v, want 1000", after["gpu-1"])
-	}
-}
-
-// TestRun_RecordsPerGPUAllocatedResource covers a Pod placed on a fraction of one GPU
-// (units/U03.md): assign_node's allocated_resource must carry the per-GPU share the
-// Pod's gpu-milli annotation names, keyed by the GPU index its gpu-index annotation
-// names (decisions.md), alongside the Pod's ordinary cpu allocation.
-func TestRun_RecordsPerGPUAllocatedResource(t *testing.T) {
-	lines := runEvaluator(t, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUReplicaSet("gpu-share", "1", 0, 10*time.Second, "500", "0"), 0)
-	})
-
-	after := assignNodeAllocatedResourceAfterOf(t, lines)
-	if after["cpu"] != "1" {
-		t.Errorf("assign_node allocated_resource.cpu = %v, want 1 (the per-GPU entry must not replace the ordinary allocation)", after["cpu"])
-	}
-	if after["gpu-0"] != "500" {
-		t.Errorf("assign_node allocated_resource.gpu-0 = %v, want 500", after["gpu-0"])
-	}
-}
-
-// TestRun_RecordsAllocatedResourceAcrossSeveralGPUs covers a Pod placed on more than
-// one whole GPU (units/U03.md): the gpu-index annotation names every GPU the Pod holds,
-// "-"-joined (decisions.md), and assign_node's allocated_resource must carry one entry
-// per GPU named, each holding the Pod's gpu-milli share.
-func TestRun_RecordsAllocatedResourceAcrossSeveralGPUs(t *testing.T) {
-	lines := runEvaluator(t, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 2), 0)
-		rs := testGPUReplicaSet("gpu-whole", "1", 0, 10*time.Second, "1000", "0-1")
-		rs.Spec.Template.Annotations[evresource.CountAnnotationKey] = "2"
-		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
-	})
-
-	after := assignNodeAllocatedResourceAfterOf(t, lines)
-	if after["gpu-0"] != "1000" {
-		t.Errorf("assign_node allocated_resource.gpu-0 = %v, want 1000", after["gpu-0"])
-	}
-	if after["gpu-1"] != "1000" {
-		t.Errorf("assign_node allocated_resource.gpu-1 = %v, want 1000", after["gpu-1"])
-	}
-}
-
-// TestRun_FailsWhenAnAllocatedResourceKeyIsNotInNodeCapacity covers a Pod whose
-// gpu-index names a GPU the Node it is bound to never registered a resource_capacity
-// entry for (here, a Pod naming two GPUs, bound to a Node with only one GPU registered): assign_node's allocated_resource must
-// not carry that key, so the aggregation cannot count usage of capacity the Node was
-// never recorded as having, and the run must fail so that the record left behind, which
-// is now missing an allocation the Pod really held, is not taken for a complete one.
-func TestRun_FailsWhenAnAllocatedResourceKeyIsNotInNodeCapacity(t *testing.T) {
+// TestRun_WithoutAdaptersCountsAnExtendedResourceAsAnInteger covers a Scenario that
+// passes no adapter: a resource Kubernetes knows by name (here an extended resource) is
+// counted as an integer next to cpu and memory, in the node's resource_capacity and the
+// Pod's allocated_resource, and annotations only an adapter would read change nothing.
+func TestRun_WithoutAdaptersCountsAnExtendedResourceAsAnInteger(t *testing.T) {
 	w := &fakeRecordWriter{}
 	code := runEvaluatorExitCode(t, w, 1, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
-		rs := testGPUReplicaSet("gpu-overrun", "1", 0, 10*time.Second, "1000", "0-1")
-		rs.Spec.Template.Annotations[evresource.CountAnnotationKey] = "2"
+		node := testNode("4", "8Gi")
+		node.Status.Allocatable["nvidia.com/gpu"] = resource.MustParse("2")
+		node.Annotations = map[string]string{lanesAnnotation: "3"}
+		rs := testReplicaSet("extended", "1", 0, 10*time.Second)
+		rs.Spec.Template.Spec.Containers[0].Resources.Requests["nvidia.com/gpu"] = resource.MustParse("1")
+		rs.Spec.Template.Annotations[laneShareAnnotation] = "40"
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
 		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
 	})
-	if code == 0 {
-		t.Errorf("evaluator.Run: expected a non-zero exit code when an allocated_resource key is not in the node's resource_capacity, got 0")
+	if code != 0 {
+		t.Fatalf("evaluator.Run: exit code %d", code)
 	}
+	lines := w.linesCopy()
 
-	after := assignNodeAllocatedResourceAfterOf(t, w.linesCopy())
-	if after["gpu-0"] != "1000" {
-		t.Errorf("assign_node allocated_resource.gpu-0 = %v, want 1000", after["gpu-0"])
+	capacity := registerNodeCapacity(t, lines)
+	if capacity["nvidia.com/gpu"] != "2" || capacity["cpu"] != "4" {
+		t.Errorf("register_node resource_capacity = %v, want cpu 4 and nvidia.com/gpu 2", capacity)
 	}
-	if _, ok := after["gpu-1"]; ok {
-		t.Errorf("assign_node allocated_resource = %v, want no gpu-1 entry: the Node only registered gpu-0", after)
+	if _, ok := capacity["lane:0"]; ok {
+		t.Errorf("register_node resource_capacity = %v, want no adapter key: no adapter was passed", capacity)
 	}
-}
-
-// TestRun_FailsWhenAPodsGPUAllocationCannotBeComputed covers a Pod that asks for a GPU
-// (gpu-milli set) but, for whatever reason, reaches bind time with no gpu-index
-// annotation (units/U03.md: a bug upstream of the recording path, not a Pod this
-// experiment models as using no GPU). The run must fail, but quickly:
-// PodScheduled must not return this error to the bind reactor, which
-// would make kube-scheduler retry the bind indefinitely instead of failing, and would
-// only surface as a 30-second test timeout instead of a real failure signal.
-func TestRun_FailsWhenAPodsGPUAllocationCannotBeComputed(t *testing.T) {
-	w := &fakeRecordWriter{}
-	start := time.Now()
-	code := runEvaluatorExitCode(t, w, 1, func(ch chan<- definition.Event) {
-		rs := testReplicaSet("gpu-no-index", "1", 0, 10*time.Second)
-		rs.Spec.Template.Annotations[evresource.MilliAnnotationKey] = "500"
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
-	})
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Errorf("evaluator.Run took %v, want it to fail quickly instead of waiting out a retry loop or the test's context timeout", elapsed)
+	allocated := assignNodeAllocatedResourceAfterOf(t, lines)
+	if allocated["nvidia.com/gpu"] != "1" || allocated["cpu"] != "1" {
+		t.Errorf("assign_node allocated_resource = %v, want cpu 1 and nvidia.com/gpu 1", allocated)
 	}
-	if code == 0 {
-		t.Fatalf("evaluator.Run: expected a non-zero exit code when a Pod's GPU allocation cannot be computed, got 0")
+	if imm := createTaskImmutable(t, lines); imm["request_detail"] != nil {
+		t.Errorf("request_detail = %v, want none for a run without adapters", imm["request_detail"])
 	}
 }
 
