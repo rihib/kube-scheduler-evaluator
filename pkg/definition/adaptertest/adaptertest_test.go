@@ -38,7 +38,6 @@ func (a *cellAdapter) Kind() string {
 	}
 	return "cell"
 }
-func (a *cellAdapter) OwnedResources() []string { return nil }
 
 func (a *cellAdapter) NodeKeys(n *corev1.Node) (definition.Resources, error) {
 	count, err := strconv.Atoi(n.Annotations["cells"])

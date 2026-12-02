@@ -5,7 +5,6 @@ package adaptertest
 
 import (
 	"reflect"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -42,9 +41,6 @@ func Check(t T, a definition.Adapter, cases ...Case) {
 	}
 	if first, second := a.Kind(), a.Kind(); first != second {
 		t.Errorf("Kind() answers %q and then %q for the same call", first, second)
-	}
-	if !slices.Equal(a.OwnedResources(), a.OwnedResources()) {
-		t.Errorf("OwnedResources() answers differently for the same call")
 	}
 	for i, c := range cases {
 		checkCase(t, a, i, c)

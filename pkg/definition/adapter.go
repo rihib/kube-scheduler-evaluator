@@ -66,11 +66,6 @@ type Adapter interface {
 	// Kind names what the adapter is for. It is the key of the adapter's request detail
 	// in the transition record, so it must be unique among a Scenario's adapters.
 	Kind() string
-	// OwnedResources are the names of the resources Kubernetes itself knows (such as
-	// an extended resource) that the adapter takes over. Evaluator drops them from the
-	// node capacity and the Pod request it reads from Kubernetes, so that nothing is
-	// counted twice. Empty if there are none.
-	OwnedResources() []string
 	// NodeKeys returns the adapter's keys of n and the capacity of each. It returns the
 	// zero Resources for a node that has none. A key must not be the name of a resource
 	// Kubernetes knows nor a key of another adapter.
