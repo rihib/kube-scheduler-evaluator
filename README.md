@@ -30,7 +30,7 @@ kube-scheduler-evaluator emulates controllers internally, enabling evaluations t
 ## How to Use
 
 Import kube-scheduler-evaluator as shown below, implement a scenario generator function, and create a program to execute evaluations.
-The scenario generator function receives an event channel and sends events to the channel to create or delete nodes and jobs (actually ReplicaSets).
+The scenario generator function receives an event channel and sends events to the channel to create or delete nodes and jobs. A ReplicaSet is one task of a job, and ReplicaSets that share a controller's ownerReference are the tasks of one job.
 Therefore, users can execute arbitrary scenarios by implementing the scenario generator function.
 Use the `WithScenario` function to pass the scenario name, number of executions, scenario generator function, the scenario's run identity (for the transition record, see below), and which scheduler runs it (`definition.KubeSchedulerSpec` with a registry and kube-scheduler options, or `definition.CustomSchedulerSpec` with a `definition.Scheduler` instead of kube-scheduler) to the kube-scheduler-evaluator. Pass `definition.WithAdapters(...)` as an option to give the scenario's runs adapters, which read and write what evaluator does not know (the keys a node has beyond Kubernetes' own resources, the fine-grained shape of a Pod's request, and the allocation of those keys to a bound Pod); `definition/adaptertest.Check` verifies that an adapter keeps the promises evaluator relies on. A scenario that passes no adapter reads only what Kubernetes knows: every resource, extended resources included (for example `example.com/slot`), is counted as an integer next to cpu and memory, and the record has no `request_detail`.
 
@@ -152,7 +152,7 @@ func scenarioGenerator1(ch chan<- Event) {
         Namespace:    "default",
       },
       Spec: appsv1.ReplicaSetSpec{
-        // NOTE: A replicaset can only have one Pod. Having multiple Pods is not supported.
+        // NOTE: A ReplicaSet is one task, so keep Replicas at 1. To make a job of several tasks, create several ReplicaSets whose controller ownerReference is the same; a ReplicaSet nothing controls is a job of its own.
         Replicas: ptr.To[int32](1),
         Selector: &metav1.LabelSelector{
           MatchLabels: podLabels,
