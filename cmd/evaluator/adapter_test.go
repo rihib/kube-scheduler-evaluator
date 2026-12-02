@@ -524,29 +524,11 @@ func TestRun_TwoAdaptersEachReadTheirOwnKindOfRequestAndKeys(t *testing.T) {
 	}
 }
 
-// TestRun_DoesNotCountAResourceAnAdapterTakesOverTwice covers the resource the port adapter
-// takes over: the node's resource_capacity and the Pod's allocated_resource carry the
-// adapter's keys instead of it.
-func TestRun_DoesNotCountAResourceAnAdapterTakesOverTwice(t *testing.T) {
-	w := &fakeRecordWriter{}
-	adapters := []definition.Adapter{portAdapter{}}
-	code := runWithAdapters(t, w, definition.CustomSchedulerSpec{New: adapterFirstFit}, adapters, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, portAndLaneNode(), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, portReplicaSet("ports", "1"), 0)
-	})
-	if code != 0 {
-		t.Fatalf("evaluator.Run: exit code %d", code)
-	}
-	lines := w.linesCopy()
-	if capacity := registerNodeCapacity(t, lines); capacity[portCountResource] != nil || capacity["port-a"] != "1" {
-		t.Errorf("resource_capacity = %v, want port-a and no %s", capacity, portCountResource)
-	}
-	if after := assignNodeAllocatedResourceAfterOf(t, lines); after[portCountResource] != nil || after["port-a"] != "1" {
-		t.Errorf("allocated_resource = %v, want port-a and no %s", after, portCountResource)
-	}
-}
-
-func TestRun_TheClusterStateLeavesOutAResourceAnAdapterTakesOver(t *testing.T) {
+// TestRun_AnExtendedResourceKeepsItsNameWhenAnAdapterIsGiven covers a resource Kubernetes
+// knows (example.com/port-count) in a run that has an adapter: the node's resource_capacity,
+// the Pod's resource_request and allocated_resource, and the node capacity and Pod request
+// handed to the scheduler all carry it under its own name, as an integer.
+func TestRun_AnExtendedResourceKeepsItsNameWhenAnAdapterIsGiven(t *testing.T) {
 	var states []definition.ClusterState
 	capture := func() (definition.Scheduler, error) {
 		return schedulerFunc(func(ctx context.Context, s definition.ClusterState) ([]definition.Decision, error) {
@@ -563,18 +545,25 @@ func TestRun_TheClusterStateLeavesOutAResourceAnAdapterTakesOver(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("evaluator.Run: exit code %d", code)
 	}
+	lines := w.linesCopy()
+	if capacity := registerNodeCapacity(t, lines); capacity[portCountResource] != "2" || capacity["port-a"] != "1" {
+		t.Errorf("resource_capacity = %v, want %s of 2 and port-a of 1", capacity, portCountResource)
+	}
+	if request, _ := createTaskImmutable(t, lines)["resource_request"].(map[string]any); request[portCountResource] != "1" {
+		t.Errorf("resource_request = %v, want %s of 1", request, portCountResource)
+	}
+	if after := assignNodeAllocatedResourceAfterOf(t, lines); after[portCountResource] != "1" || after["port-a"] != "1" {
+		t.Errorf("allocated_resource = %v, want %s of 1 and port-a of 1", after, portCountResource)
+	}
 	for _, s := range states {
 		if len(s.Pending) == 0 {
 			continue
 		}
-		if got := s.Pending[0].Request.Get(portCountResource); got != 0 {
-			t.Errorf("Pending[0].Request has %d of %s, want none: the port adapter takes it over", got, portCountResource)
+		if got := s.Pending[0].Request.Get(portCountResource); got != 1 {
+			t.Errorf("Pending[0].Request has %d of %s, want 1", got, portCountResource)
 		}
-		if got := s.Nodes[0].Capacity.Get(portCountResource); got != 0 {
-			t.Errorf("Nodes[0].Capacity has %d of %s, want none", got, portCountResource)
-		}
-		if got := s.Pending[0].Details["port"]; got.IsZero() {
-			t.Errorf("Pending[0].Details = %v, want the port detail", s.Pending[0].Details)
+		if got := s.Nodes[0].Capacity.Get(portCountResource); got != 2 {
+			t.Errorf("Nodes[0].Capacity has %d of %s, want 2", got, portCountResource)
 		}
 		return
 	}
