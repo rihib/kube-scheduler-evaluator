@@ -1,6 +1,13 @@
-package pod
+package resource
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
+	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition/adaptertest"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 // annotationMapCase is one case for a function that turns a Pod's or Node's
 // annotations into the record's per-GPU map (NodeGPUCapacityOf,
@@ -223,5 +230,41 @@ func TestRequestedGPUOf(t *testing.T) {
 				t.Errorf("RequestedGPUOf(%v) = %d, %d, want %d, %d", tt.annotations, milli, count, tt.wantMilli, tt.wantCount)
 			}
 		})
+	}
+}
+
+// TestAnnotationAdapter_KeepsTheAdapterPromises runs the check every adapter runs, with a
+// Pod that asks for two devices of half a share and an allocation that gives them.
+func TestAnnotationAdapter_KeepsTheAdapterPromises(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n", Annotations: map[string]string{CountAnnotationKey: "3"}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Annotations: map[string]string{
+		MilliAnnotationKey: "500", CountAnnotationKey: "2",
+	}}}
+	adaptertest.Check(t, NewAnnotationAdapter(), adaptertest.Case{
+		Node:       node,
+		Pod:        pod,
+		Allocation: definition.NewResources(map[string]int64{"gpu-0": 500, "gpu-2": 500}),
+	})
+}
+
+func TestAnnotationAdapter_RequestDetailListsOneShareForEachRequestedDevice(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{MilliAnnotationKey: "500", CountAnnotationKey: "2"}}}
+	detail, err := NewAnnotationAdapter().RequestDetail(pod)
+	if err != nil {
+		t.Fatalf("RequestDetail: %v", err)
+	}
+	if got, want := string(detail.JSON()), `["500","500"]`; got != want {
+		t.Errorf("RequestDetail = %s, want %s", got, want)
+	}
+}
+
+func TestAnnotationAdapter_AllocationRejectsDevicesThatDoNotMatchTheRequestedShares(t *testing.T) {
+	a := NewAnnotationAdapter()
+	detail, _ := definition.NewRequestDetail([]string{"500", "500"})
+	if err := a.Satisfies(detail, definition.NewResources(map[string]int64{"gpu-0": 500})); err == nil {
+		t.Errorf("Satisfies returned no error for one device against a request of two")
+	}
+	if err := a.Satisfies(detail, definition.NewResources(map[string]int64{"gpu-0": 500, "gpu-1": 400})); err == nil {
+		t.Errorf("Satisfies returned no error for a share that differs from the request")
 	}
 }

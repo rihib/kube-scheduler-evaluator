@@ -14,6 +14,7 @@ import (
 	"github.com/pfnet/kube-scheduler-evaluator/internal/event"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/metric"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/record"
+	"github.com/pfnet/kube-scheduler-evaluator/internal/resource"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	corev1 "k8s.io/api/core/v1"
@@ -96,21 +97,21 @@ func NewManager(
 // tasksCreated and completionMarked, which otherwise kept growing for the life of the
 // evaluator and could carry a stale completion mark into the next run.
 //
-// collectCompletions tells the Pod recorder whether to build up ClusterState.Completed
-// (units/U04.md), which only a CustomSchedulerSpec run's Scheduler ever reads. Doing
-// this unconditionally would call pod.RequestOf on every completed Pod even in a
-// kube-scheduler run, which rejects resources this port does not understand (such as
-// reference's nvidia.com/gpu scenarios) and would log an error for every one of them.
-func (m *manager) resetFakeCluster(collectCompletions bool) {
+// collectCompletions tells the Pod recorder whether to build up ClusterState.Completed,
+// which only a CustomSchedulerSpec run's Scheduler ever reads. Doing this for a
+// kube-scheduler run too would read the adapters' request details of every completed Pod
+// for nothing.
+func (m *manager) resetFakeCluster(collectCompletions bool, resolver *resource.Resolver) {
 	fakeClient := fakeclientset.NewSimpleClientset()
 	m.client = fakeClient
-	m.podRecorder = pod.NewRecorder(m.consts, m.metricManager, m.recordManager, collectCompletions)
+	m.resolver = resolver
+	m.podRecorder = pod.NewRecorder(m.consts, m.metricManager, m.recordManager, resolver, collectCompletions)
 
 	// PrependReactor puts a reactor in front of the chain, so the reactors registered later run earlier.
 	rv := &resourceVersionStamper{}
 	prependPodRecordReactor(fakeClient, m.podRecorder)
 	prependReplicaSetRecordReactor(fakeClient, m.podRecorder)
-	prependNodeRecordReactor(fakeClient, m.recordManager)
+	prependNodeRecordReactor(fakeClient, m.recordManager, m.podRecorder, resolver)
 	prependObjectCreationReactor(fakeClient, "nodes", rv)
 	prependObjectCreationReactor(fakeClient, "pods", rv)
 	prependObjectCreationReactor(fakeClient, "replicasets", rv)
@@ -123,7 +124,8 @@ type manager struct {
 	// Initialized in NewManager
 	consts        consts.Consts
 	metricManager metric.Manager
-	recordManager record.Manager // internal mode only
+	recordManager record.Manager     // internal mode only
+	resolver      *resource.Resolver // internal mode only; one per run (resetFakeCluster)
 
 	// In external mode, client is initialized in NewManager. In internal mode, client
 	// and podRecorder are the fake API server and the recorder of one run, created for
@@ -140,13 +142,12 @@ type manager struct {
 	schedulerWg      sync.WaitGroup
 	eventBroadcaster events.EventBroadcasterAdapter // internal mode, KubeSchedulerSpec only
 	handlerTracker   *handlerTracker                // internal mode, KubeSchedulerSpec only
-	customScheduler  definition.Scheduler           // internal mode, CustomSchedulerSpec only (units/U04.md)
+	customScheduler  definition.Scheduler           // internal mode, CustomSchedulerSpec only
 }
 
-// schedulerKindOf names which scheduler spec runs a run (units/U04.md: written to the
-// record's header as scheduler.kind). It is derived from the spec, not supplied by the
-// caller, so it cannot disagree with which scheduler InitCluster actually starts
-// (units/U04.md "どちらで動かしたかは、evaluator が...記録の先頭に書く").
+// schedulerKindOf names which scheduler spec runs a run (written to the record's header
+// as scheduler.kind). It is derived from the spec, not supplied by the caller, so it
+// cannot disagree with which scheduler InitCluster actually starts.
 func schedulerKindOf(spec definition.SchedulerSpec) (string, error) {
 	switch spec.(type) {
 	case definition.KubeSchedulerSpec:
@@ -163,6 +164,7 @@ func InitCluster(
 	ctx context.Context, mng Manager,
 	schedulerSpec definition.SchedulerSpec,
 	runIdentity definition.RunIdentity,
+	adapters []definition.Adapter,
 ) error {
 	slog.DebugContext(ctx, "initializing cluster")
 
@@ -171,6 +173,10 @@ func InitCluster(
 		return fmt.Errorf("cluster.InitCluster: manager is not of type manager")
 	}
 	kind, err := schedulerKindOf(schedulerSpec)
+	if err != nil {
+		return fmt.Errorf("cluster.InitCluster: %w", err)
+	}
+	resolver, err := resource.NewResolver(adapters)
 	if err != nil {
 		return fmt.Errorf("cluster.InitCluster: %w", err)
 	}
@@ -184,7 +190,7 @@ func InitCluster(
 		return fmt.Errorf("cluster.InitCluster: %w", err)
 	}
 	// Each run gets its own fake API server and Pod recorder; see resetFakeCluster.
-	m.resetFakeCluster(kind == "custom")
+	m.resetFakeCluster(kind == "custom", resolver)
 	runCtx := m.beginRun(ctx)
 	if err := initInformers(runCtx, m); err != nil {
 		return err
@@ -382,7 +388,7 @@ const (
 // the scheduler does not always send one: kube-scheduler does not patch a Pod that stays
 // unschedulable with the same condition.
 //
-// In internal mode with a CustomSchedulerSpec (m.customScheduler != nil, units/U04.md),
+// In internal mode with a CustomSchedulerSpec (m.customScheduler != nil),
 // it instead calls the custom scheduler exactly once and applies its decisions, then
 // waits for the informer cache to catch up with that (runCustomSchedulerAndSettle):
 // there is no scheduler cache to poll, since the custom scheduler runs synchronously.

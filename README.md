@@ -32,7 +32,7 @@ kube-scheduler-evaluator emulates controllers internally, enabling evaluations t
 Import kube-scheduler-evaluator as shown below, implement a scenario generator function, and create a program to execute evaluations.
 The scenario generator function receives an event channel and sends events to the channel to create or delete nodes and jobs (actually ReplicaSets).
 Therefore, users can execute arbitrary scenarios by implementing the scenario generator function.
-Use the `WithScenario` function to pass the scenario name, number of executions, scenario generator function, scheduler registry, the scenario's run identity (for the transition record, see below), and scheduler options to the kube-scheduler-evaluator.
+Use the `WithScenario` function to pass the scenario name, number of executions, scenario generator function, the scenario's run identity (for the transition record, see below), and which scheduler runs it (`definition.KubeSchedulerSpec` with a registry and kube-scheduler options, or `definition.CustomSchedulerSpec` with a `definition.Scheduler` instead of kube-scheduler) to the kube-scheduler-evaluator. Pass `definition.WithAdapters(...)` as an option to give the scenario's runs adapters, which read and write what evaluator does not know (the keys a node has beyond Kubernetes' own resources, the fine-grained shape of a Pod's request, and the allocation of those keys to a bound Pod); `definition/adaptertest.Check` verifies that an adapter keeps the promises evaluator relies on.
 
 For implementation details, refer to the [kube-scheduler-evaluator-reference](https://github.com/pfnet/kube-scheduler-evaluator-reference).
 
@@ -83,12 +83,15 @@ func main() {
     evaluator.WithMetricStores(
       definition.NewMetricStore(definition.VictoriaMetrics, victoriaMetricsURL),
     ),
-    // scenarioName, iteration, scenarioGenerator, schedulerRegistry, runIdentity, schedulerOptions
+    // scenarioName, iteration, scenarioGenerator, runIdentity, schedulerSpec, options
     // runIdentity identifies each of this scenario's runs in the transition record:
     // the evaluator does not know how the input was produced or how the scheduler
     // profile was configured, so the caller supplies it.
-    evaluator.WithScenario(scenarioName1, 3, scenarioGenerator1, nil, runIdentity1),  // default-scheduler
-    evaluator.WithScenario(scenarioName2, 1, scenarioGenerator2, registry, runIdentity2, scheduler.WithProfiles(profiles...)),  // your-custom-scheduler
+    evaluator.WithScenario(scenarioName1, 3, scenarioGenerator1, runIdentity1, definition.KubeSchedulerSpec{}),  // default-scheduler
+    evaluator.WithScenario(scenarioName2, 1, scenarioGenerator2, runIdentity2, definition.KubeSchedulerSpec{
+      Registry: registry,
+      Options:  []scheduler.Option{scheduler.WithProfiles(profiles...)},
+    }),  // your-custom-scheduler
   )
   if err != nil {
     panic(err)

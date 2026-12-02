@@ -10,6 +10,8 @@ import (
 	jsonpatch "github.com/evanphx/json-patch"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/cluster/pod"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/record"
+	"github.com/pfnet/kube-scheduler-evaluator/internal/resource"
+	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -167,7 +169,7 @@ func prependReplicaSetRecordReactor(client *fakeclientset.Clientset, recorder *p
 // Actions on a Node's subresources (such as "nodes/status") carry no Node to register
 // or deregister, so they are passed on to the rest of the chain untouched, as in
 // prependPodRecordReactor.
-func prependNodeRecordReactor(client *fakeclientset.Clientset, recordManager record.Manager) {
+func prependNodeRecordReactor(client *fakeclientset.Clientset, recordManager record.Manager, recorder *pod.Recorder, resolver *resource.Resolver) {
 	objectReaction := k8stesting.ObjectReaction(client.Tracker())
 	client.PrependReactor("create", "nodes", func(action k8stesting.Action) (handled bool, ret runtime.Object, err error) {
 		if action.GetSubresource() != "" {
@@ -178,11 +180,13 @@ func prependNodeRecordReactor(client *fakeclientset.Clientset, recordManager rec
 			return handled, ret, err
 		}
 		if created, ok := ret.(*corev1.Node); ok {
-			capacity, capErr := capacityOf(created)
-			if capErr != nil {
-				return handled, ret, capErr
+			node, nodeErr := resolver.Node(created)
+			if nodeErr != nil {
+				// What the adapters read from the node does not change by trying again.
+				return handled, ret, util.Permanent(nodeErr)
 			}
-			recordManager.RegisterNode(created.Name, capacity, attributeOf(created))
+			recorder.NodeRegistered(created.Name, node)
+			recordManager.RegisterNode(created.Name, node.Record, attributeOf(created))
 		}
 		return handled, ret, err
 	})
@@ -199,28 +203,10 @@ func prependNodeRecordReactor(client *fakeclientset.Clientset, recordManager rec
 		if err != nil {
 			return handled, ret, err
 		}
+		recorder.NodeDeregistered(nodeName)
 		recordManager.DeregisterNode(nodeName)
 		return handled, ret, err
 	})
-}
-
-// capacityOf returns the node's resource_capacity (research.md section 10.5), mapped
-// from status.allocatable (units/U01.md), plus one entry per GPU
-// (pod.NodeGPUCapacityOf, units/U03.md) if the Node carries the GPU annotation
-// (units/U03.md).
-func capacityOf(node *corev1.Node) (map[string]string, error) {
-	capacity := make(map[string]string, len(node.Status.Allocatable))
-	for name, quantity := range node.Status.Allocatable {
-		capacity[string(name)] = quantity.String()
-	}
-	gpuCapacity, err := pod.NodeGPUCapacityOf(node.GetAnnotations())
-	if err != nil {
-		return nil, fmt.Errorf("cluster.capacityOf: %w", err)
-	}
-	for k, v := range gpuCapacity {
-		capacity[k] = v
-	}
-	return capacity, nil
 }
 
 // attributeOf returns the node's node_attribute (research.md section 10.5),
@@ -255,11 +241,11 @@ func prependPodBindingReactor(client *fakeclientset.Clientset, recorder *pod.Rec
 		pod.Status.Phase = corev1.PodRunning
 
 		// Copy the Binding's annotations onto the Pod, the same way a real kube-apiserver
-		// does. The custom scheduler port writes the GPU indexes it chose here
-		// (units/U04.md "gpu-index は、Binding の annotation に入れ、書き込みを 1
-		// 回にする"), so that the recorder below sees them already set, the same as it
-		// does for a Pod kube-scheduler placed. kube-scheduler's own default binder sets
-		// no annotations on the Binding it submits, so this is a no-op for that path.
+		// does. The custom scheduler port writes its adapters' allocation here, in the one
+		// write of the Binding, so that the recorder below sees it already set, the same
+		// as for a Pod kube-scheduler placed (a plugin of kube-scheduler writes it to the
+		// Binding too). kube-scheduler's own default binder sets no annotations on the
+		// Binding it submits, so this is a no-op for it.
 		if len(binding.Annotations) > 0 {
 			if pod.Annotations == nil {
 				pod.Annotations = make(map[string]string, len(binding.Annotations))

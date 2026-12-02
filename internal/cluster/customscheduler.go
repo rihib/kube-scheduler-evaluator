@@ -4,22 +4,19 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/pfnet/kube-scheduler-evaluator/internal/clock"
-	"github.com/pfnet/kube-scheduler-evaluator/internal/cluster/pod"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// runCustomSchedulerAndSettle asks the custom scheduler (CustomSchedulerSpec,
-// units/U04.md) for its decisions on the state as of now, validates and applies them,
-// and waits for the informer cache to catch up with the fake API server (units/U04.md
-// "落ち着いたかは...informer の cache が fake の API server に追いついたことで判定する").
+// runCustomSchedulerAndSettle asks the custom scheduler (CustomSchedulerSpec) for its
+// decisions on the state as of now, validates and applies them, and waits for the
+// informer cache to catch up with the fake API server: a run has settled when the cache
+// shows every Pod the API server has, at the same version.
 func (m *manager) runCustomSchedulerAndSettle(ctx context.Context) error {
 	if err := m.runCustomScheduler(ctx); err != nil {
 		return fmt.Errorf("cluster.WaitForScheduler: %w", err)
@@ -34,11 +31,11 @@ func (m *manager) runCustomSchedulerAndSettle(ctx context.Context) error {
 	return nil
 }
 
-// runCustomScheduler calls the custom scheduler once, validates every returned decision
-// against the state it was handed, and applies none of them if any one does not pass
-// (units/U04.md "検証"). It does not wait for the informer to catch up; the caller does.
+// runCustomScheduler calls the custom scheduler once, validates the decisions it returns
+// by applying them in order to the state it was handed, and applies none of them if any
+// one does not pass. It does not wait for the informer to catch up; the caller does.
 func (m *manager) runCustomScheduler(ctx context.Context) error {
-	state, err := m.buildClusterState(ctx)
+	state, pods, err := m.buildClusterState(ctx)
 	if err != nil {
 		return fmt.Errorf("scheduler: %w", err)
 	}
@@ -50,35 +47,36 @@ func (m *manager) runCustomScheduler(ctx context.Context) error {
 		return nil
 	}
 
-	binds, err := validateDecisions(state, decisions)
+	bindings, err := m.validateDecisions(state, pods, decisions)
 	if err != nil {
 		return err
 	}
-	for _, b := range binds {
-		if err := m.applyBind(ctx, b); err != nil {
-			return fmt.Errorf("failed to apply the decision for pod %s/%s: %w", b.Pod.Namespace, b.Pod.Name, err)
+	for _, b := range bindings {
+		if err := m.client.CoreV1().Pods(b.Namespace).Bind(ctx, b, metav1.CreateOptions{}); err != nil {
+			return fmt.Errorf("failed to apply the decision for pod %s/%s: %w", b.Namespace, b.Name, err)
 		}
 	}
 	return nil
 }
 
-// validateDecisions checks every decision against state, in the order returned,
-// updating a working copy of each named Node's free resources as it goes (so that two
-// decisions placing on the same node in one call are checked against each other, not
-// just against the original snapshot). It returns the Bind decisions once every one of
-// them passes, or the first error, with nothing applied either way.
-func validateDecisions(state definition.ClusterState, decisions []definition.Decision) ([]definition.Bind, error) {
-	nodeByName := make(map[string]definition.Node, len(state.Nodes))
+// validateDecisions applies every decision to state in the order returned
+// (definition.Apply), so that two decisions placing on the same node in one call are
+// checked against each other, not just against the original snapshot. It returns the
+// Binding of each decision once every one of them passes, or the first error, with nothing
+// applied either way.
+//
+// Before a Binding is returned, the allocation it carries is read back the way the
+// recorder will read it from the bound Pod; if that is not the allocation of the decision,
+// the adapter that wrote it does not keep its promise, and the run fails.
+func (m *manager) validateDecisions(state definition.ClusterState, pods map[definition.PodKey]*corev1.Pod, decisions []definition.Decision) ([]*corev1.Binding, error) {
+	keyKindsOf := make(map[string]map[string]string, len(state.Nodes))
 	for _, n := range state.Nodes {
-		nodeByName[n.Name] = n
-	}
-	requestByKey := make(map[definition.PodKey]definition.Request, len(state.Pending))
-	for _, p := range state.Pending {
-		requestByKey[p.Key] = p.Request
+		keyKindsOf[n.Name] = n.KeyKinds
 	}
 
 	placed := make(map[definition.PodKey]bool, len(decisions))
-	binds := make([]definition.Bind, 0, len(decisions))
+	bindings := make([]*corev1.Binding, 0, len(decisions))
+	next := state
 	for i, d := range decisions {
 		b, ok := d.(definition.Bind)
 		if !ok {
@@ -87,84 +85,93 @@ func validateDecisions(state definition.ClusterState, decisions []definition.Dec
 		if placed[b.Pod] {
 			return nil, fmt.Errorf("decision %d places pod %s/%s more than once in the same call", i, b.Pod.Namespace, b.Pod.Name)
 		}
-		req, ok := requestByKey[b.Pod]
-		if !ok {
-			return nil, fmt.Errorf("decision %d names pod %s/%s, which is not pending", i, b.Pod.Namespace, b.Pod.Name)
-		}
-		node, ok := nodeByName[b.Node]
-		if !ok {
-			return nil, fmt.Errorf("decision %d names node %q, which does not exist", i, b.Node)
-		}
-		placedNode, err := node.Place(req, b.GPUIndexes)
+		applied, err := definition.Apply(next, b)
 		if err != nil {
 			return nil, fmt.Errorf("decision %d (pod %s/%s on node %q): %w", i, b.Pod.Namespace, b.Pod.Name, b.Node, err)
 		}
-		nodeByName[b.Node] = placedNode
+		binding, err := m.bindingOf(b, pods[b.Pod], keyKindsOf[b.Node])
+		if err != nil {
+			return nil, fmt.Errorf("decision %d (pod %s/%s on node %q): %w", i, b.Pod.Namespace, b.Pod.Name, b.Node, err)
+		}
+		next = applied
 		placed[b.Pod] = true
-		binds = append(binds, b)
+		bindings = append(bindings, binding)
 	}
-	return binds, nil
+	return bindings, nil
 }
 
-// applyBind submits b as a Binding create, the same action kube-scheduler's default
-// binder submits (prependPodBindingReactor). The GPU indexes it chose go in the
+// bindingOf returns b as a Binding create, the same action kube-scheduler's default
+// binder submits (prependPodBindingReactor). The adapters write the allocation to the
 // Binding's annotations, which the reactor copies onto the Pod before the recorder sees
-// it (units/U04.md "gpu-index は、Binding の annotation に入れ、書き込みを 1 回にする"),
-// so this run's record is written by the same reactor and recorder path as a
+// it, so this run's record is written by the same reactor and recorder path as a
 // kube-scheduler run's.
-func (m *manager) applyBind(ctx context.Context, b definition.Bind) error {
-	var annotations map[string]string
-	if len(b.GPUIndexes) > 0 {
-		strs := make([]string, len(b.GPUIndexes))
-		for i, idx := range b.GPUIndexes {
-			strs[i] = strconv.Itoa(idx)
-		}
-		annotations = map[string]string{pod.IndexAnnotationKey: strings.Join(strs, "-")}
-	}
+func (m *manager) bindingOf(b definition.Bind, pod *corev1.Pod, keyKinds map[string]string) (*corev1.Binding, error) {
 	binding := &corev1.Binding{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:   b.Pod.Namespace,
-			Name:        b.Pod.Name,
-			Annotations: annotations,
-		},
-		Target: corev1.ObjectReference{Name: b.Node},
+		ObjectMeta: metav1.ObjectMeta{Namespace: b.Pod.Namespace, Name: b.Pod.Name},
+		Target:     corev1.ObjectReference{Name: b.Node},
 	}
-	return m.client.CoreV1().Pods(b.Pod.Namespace).Bind(ctx, binding, metav1.CreateOptions{})
+	if err := m.resolver.WriteAllocation(binding, b.Allocation, keyKinds); err != nil {
+		return nil, err
+	}
+	bound := pod.DeepCopy()
+	if bound.Annotations == nil {
+		bound.Annotations = make(map[string]string, len(binding.Annotations))
+	}
+	for k, v := range binding.Annotations {
+		bound.Annotations[k] = v
+	}
+	read, err := m.resolver.Allocation(bound)
+	if err != nil {
+		return nil, fmt.Errorf("the adapters cannot read back the allocation they wrote: %w", err)
+	}
+	if read != b.Allocation {
+		return nil, fmt.Errorf("the adapters wrote the allocation %v but read back %v from the Pod", b.Allocation, read)
+	}
+	return binding, nil
 }
 
 // buildClusterState reads the fake API server directly rather than through the informer
 // cache, which may still lag behind the writes of the event just processed: the
-// Scheduler must decide on the state as of now, not on a stale view of it.
-func (m *manager) buildClusterState(ctx context.Context) (definition.ClusterState, error) {
+// Scheduler must decide on the state as of now, not on a stale view of it. It also
+// returns the Pods of the state by key.
+func (m *manager) buildClusterState(ctx context.Context) (definition.ClusterState, map[definition.PodKey]*corev1.Pod, error) {
 	podList, err := m.client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return definition.ClusterState{}, fmt.Errorf("failed to list pods: %w", err)
+		return definition.ClusterState{}, nil, fmt.Errorf("failed to list pods: %w", err)
 	}
 	nodeList, err := m.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return definition.ClusterState{}, fmt.Errorf("failed to list nodes: %w", err)
+		return definition.ClusterState{}, nil, fmt.Errorf("failed to list nodes: %w", err)
 	}
 
 	nodes, err := m.nodesOf(nodeList, podList)
 	if err != nil {
-		return definition.ClusterState{}, err
+		return definition.ClusterState{}, nil, err
 	}
 	pending, err := m.pendingPodsOf(podList)
 	if err != nil {
-		return definition.ClusterState{}, err
+		return definition.ClusterState{}, nil, err
+	}
+	pods := make(map[definition.PodKey]*corev1.Pod, len(podList.Items))
+	for i := range podList.Items {
+		p := &podList.Items[i]
+		pods[definition.PodKey{Namespace: p.Namespace, Name: p.Name}] = p
 	}
 	return definition.ClusterState{
 		Now:       clock.VirtualTime(),
 		Pending:   pending,
 		Nodes:     nodes,
 		Completed: m.podRecorder.CompletedPods(),
-	}, nil
+		Adapters:  m.resolver.Adapters(),
+	}, pods, nil
 }
 
-// pendingPodsOf returns the Pods with no node yet, in submission order
-// (units/U04.md ClusterState.Pending "待機中の Pod（投入の順）"), and fails the whole
-// call if any one of them asks for a resource or constraint this port does not
-// understand (units/U04.md "呼ぶ前にエラーにする").
+// pendingPodsOf returns the Pods with no node yet, in submission order, and fails the
+// whole call if any one of them has a constraint between Pods (inter-pod affinity or
+// anti-affinity, a topology spread constraint), which the scheduler port does not
+// support: it must fail here instead of reaching a Scheduler with the constraint
+// silently dropped, which would place the Pod somewhere kube-scheduler never would have
+// and change what the record means.
 func (m *manager) pendingPodsOf(podList *corev1.PodList) ([]definition.PendingPod, error) {
 	type ordered struct {
 		p     definition.PendingPod
@@ -176,7 +183,7 @@ func (m *manager) pendingPodsOf(podList *corev1.PodList) ([]definition.PendingPo
 		if p.Spec.NodeName != "" || p.Status.Phase != corev1.PodPending || p.DeletionTimestamp != nil {
 			continue
 		}
-		req, err := pod.RequestOf(p)
+		pending, err := m.pendingPodOf(p)
 		if err != nil {
 			return nil, err
 		}
@@ -188,13 +195,7 @@ func (m *manager) pendingPodsOf(podList *corev1.PodList) ([]definition.PendingPo
 		if !ok {
 			return nil, fmt.Errorf("cluster.pendingPodsOf: pod %s has no recorded creation order", util.ResourceKeyOf(p))
 		}
-		withOrder = append(withOrder, ordered{
-			p: definition.PendingPod{
-				Key:     definition.PodKey{Namespace: p.Namespace, Name: p.Name},
-				Request: req,
-			},
-			order: order,
-		})
+		withOrder = append(withOrder, ordered{p: pending, order: order})
 	}
 	sort.Slice(withOrder, func(i, j int) bool { return withOrder[i].order < withOrder[j].order })
 	out := make([]definition.PendingPod, len(withOrder))
@@ -204,8 +205,32 @@ func (m *manager) pendingPodsOf(podList *corev1.PodList) ([]definition.PendingPo
 	return out, nil
 }
 
-// nodesOf returns every Node, in name order (units/U04.md ClusterState.Nodes), with its
-// free resources computed from the Pods currently bound to it.
+func (m *manager) pendingPodOf(p *corev1.Pod) (definition.PendingPod, error) {
+	if a := p.Spec.Affinity; a != nil && (a.PodAffinity != nil || a.PodAntiAffinity != nil) {
+		return definition.PendingPod{}, fmt.Errorf("cluster.pendingPodOf: pod %s has an inter-pod affinity, which this scheduler port does not support", util.ResourceKeyOf(p))
+	}
+	if len(p.Spec.TopologySpreadConstraints) > 0 {
+		return definition.PendingPod{}, fmt.Errorf("cluster.pendingPodOf: pod %s has a topology spread constraint, which this scheduler port does not support", util.ResourceKeyOf(p))
+	}
+	details, err := m.resolver.PodDetails(p)
+	if err != nil {
+		return definition.PendingPod{}, fmt.Errorf("cluster.pendingPodOf: pod %s: %w", util.ResourceKeyOf(p), err)
+	}
+	pending := definition.PendingPod{
+		Key:          definition.PodKey{Namespace: p.Namespace, Name: p.Name},
+		Request:      m.resolver.PodRequest(p),
+		Details:      details,
+		NodeSelector: p.Spec.NodeSelector,
+		Tolerations:  p.Spec.Tolerations,
+	}
+	if p.Spec.Affinity != nil {
+		pending.NodeAffinity = p.Spec.Affinity.NodeAffinity
+	}
+	return pending, nil
+}
+
+// nodesOf returns every Node, in name order, with its free resources computed from the
+// Pods currently bound to it.
 func (m *manager) nodesOf(nodeList *corev1.NodeList, podList *corev1.PodList) ([]definition.Node, error) {
 	boundByNode := make(map[string][]*corev1.Pod)
 	for i := range podList.Items {
@@ -218,7 +243,7 @@ func (m *manager) nodesOf(nodeList *corev1.NodeList, podList *corev1.PodList) ([
 	nodes := make([]definition.Node, 0, len(nodeList.Items))
 	for i := range nodeList.Items {
 		n := &nodeList.Items[i]
-		dn, err := nodeOf(n, boundByNode[n.Name])
+		dn, err := m.nodeOf(n, boundByNode[n.Name])
 		if err != nil {
 			return nil, err
 		}
@@ -228,56 +253,28 @@ func (m *manager) nodesOf(nodeList *corev1.NodeList, podList *corev1.PodList) ([
 	return nodes, nil
 }
 
-func nodeOf(n *corev1.Node, boundPods []*corev1.Pod) (definition.Node, error) {
-	cpu := n.Status.Allocatable[corev1.ResourceCPU]
-	mem := n.Status.Allocatable[corev1.ResourceMemory]
-	podsCap := n.Status.Allocatable[corev1.ResourcePods]
-
-	boundAnnotations := make([]map[string]string, len(boundPods))
-	for i, p := range boundPods {
-		boundAnnotations[i] = p.GetAnnotations()
-	}
-	gpuFree, gpuCapacityMilli, err := pod.NodeGPUFreeOf(n.GetAnnotations(), boundAnnotations)
+func (m *manager) nodeOf(n *corev1.Node, boundPods []*corev1.Pod) (definition.Node, error) {
+	resources, err := m.resolver.Node(n)
 	if err != nil {
 		return definition.Node{}, fmt.Errorf("cluster.nodeOf: %w", err)
 	}
-
-	var usedCPU, usedMem int64
+	free := resources.Capacity
 	for _, p := range boundPods {
-		req, err := pod.RequestOf(p)
+		allocation, err := m.resolver.Allocation(p)
 		if err != nil {
-			return definition.Node{}, fmt.Errorf("cluster.nodeOf: %w", err)
+			return definition.Node{}, fmt.Errorf("cluster.nodeOf: pod %s: %w", util.ResourceKeyOf(p), err)
 		}
-		usedCPU += req.MilliCPU
-		usedMem += req.MemoryBytes
+		free = free.Sub(m.resolver.PodRequest(p)).Sub(allocation)
 	}
-
-	indexes := make([]int, 0, len(gpuFree))
-	for idx := range gpuFree {
-		indexes = append(indexes, idx)
-	}
-	sort.Ints(indexes)
-	gpus := make([]definition.GPU, 0, len(indexes))
-	var totalGPUFree int64
-	for _, idx := range indexes {
-		gpus = append(gpus, definition.GPU{Index: idx, FreeMilli: gpuFree[idx]})
-		totalGPUFree += gpuFree[idx]
-	}
-
 	return definition.Node{
-		Name: n.Name,
-		Capacity: definition.Resources{
-			MilliCPU:    cpu.MilliValue(),
-			MemoryBytes: mem.Value(),
-			GPUMilli:    gpuCapacityMilli,
-		},
-		Free: definition.Resources{
-			MilliCPU:    cpu.MilliValue() - usedCPU,
-			MemoryBytes: mem.Value() - usedMem,
-			GPUMilli:    totalGPUFree,
-		},
-		FreePods: int(podsCap.Value()) - len(boundPods),
-		GPUs:     gpus,
+		Name:          n.Name,
+		Capacity:      resources.Capacity,
+		Free:          free,
+		FreePods:      int(resources.MaxPods) - len(boundPods),
+		Labels:        n.Labels,
+		Taints:        n.Spec.Taints,
+		Unschedulable: n.Spec.Unschedulable,
+		KeyKinds:      resources.KeyKinds,
 	}, nil
 }
 

@@ -38,7 +38,7 @@ func TestRun_WritesOneRecordFilePerRun(t *testing.T) {
 		WithScenario("integration", 1, func(ch chan<- definition.Event) {
 			ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
 			ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("job", "1", 0, time.Second), 0)
-		}, nil, testIdentity()),
+		}, testIdentity(), definition.KubeSchedulerSpec{}),
 	)
 	if err != nil {
 		t.Fatalf("evaluator.New: %v", err)
@@ -125,7 +125,7 @@ func TestRun_FailsWhenRecordOutputDirIsUnwritable(t *testing.T) {
 		WithMetricStores(),
 		WithScenario("integration", 1, func(ch chan<- definition.Event) {
 			ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
-		}, nil, testIdentity()),
+		}, testIdentity(), definition.KubeSchedulerSpec{}),
 	)
 	if err != nil {
 		t.Fatalf("evaluator.New: %v", err)
@@ -153,7 +153,7 @@ func TestRun_RecordHeaderCarriesTheCallersKeyValuesAndTheEvaluatorsOwnVersion(t 
 		WithMetricStores(),
 		WithScenario("integration", 1, func(ch chan<- definition.Event) {
 			ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
-		}, nil, testIdentity()),
+		}, testIdentity(), definition.KubeSchedulerSpec{}),
 	)
 	if err != nil {
 		t.Fatalf("evaluator.New: %v", err)
@@ -234,7 +234,7 @@ func TestRun_WritesTheDeletionOfAServiceThatTheScenarioDeletes(t *testing.T) {
 			ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
 			ch <- definition.NewEvent(definition.EventTypeCreate, service, 0)
 			ch <- definition.NewEvent(definition.EventTypeDelete, service.DeepCopy(), 100*time.Second)
-		}, nil, testIdentity()),
+		}, testIdentity(), definition.KubeSchedulerSpec{}),
 	)
 	if err != nil {
 		t.Fatalf("evaluator.New: %v", err)
