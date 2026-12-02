@@ -69,31 +69,26 @@ func (m *manager) ProcessEvent(ctx context.Context, e event.Event) error {
 		); err != nil {
 			return err
 		}
-		annotationKey := definition.DeadlineDurationAnnotationKey(m.consts.UserID())
-		annotations := created.GetAnnotations()
-		if annotations == nil {
-			return fmt.Errorf("cluster.ProcessEvent: created object %q has no annotations", util.ResourceKeyOf(created).String())
-		}
-		val, ok := annotations[annotationKey]
-		if !ok {
-			return fmt.Errorf("cluster.ProcessEvent: created object %q has no annotation %q", util.ResourceKeyOf(created).String(), annotationKey)
-		}
-		deadlineDuration, err := time.ParseDuration(val)
-		if err != nil {
-			return fmt.Errorf("cluster.ProcessEvent: failed to parse annotation %q of object %q: %w", annotationKey, util.ResourceKeyOf(created).String(), err)
-		}
-		deadline := e.VirtualTimestamp().Add(deadlineDuration)
-		if err := handleVirtualTimeMetric(
-			ctx,
-			created,
-			metricpoint.VirtualDeadline,
-			deadline,
-			now,
-			m,
-		); err != nil {
-			return err
-		}
 	case definition.EventTypeDelete:
+		if obj.GetKind() == "ReplicaSet" {
+			if err := util.WithRetry(
+				ctx, "cluster.ProcessEvent.deleteReplicaSet",
+				3, 15*time.Second,
+				func() error { return m.deleteReplicaSetWithPods(ctx, obj) },
+			); err != nil {
+				return fmt.Errorf(
+					"cluster.ProcessEvent: failed to delete object %s after retries: %w",
+					util.ResourceKeyOf(obj).String(), err,
+				)
+			}
+			slog.InfoContext(
+				ctx, "deleted replicaset and its pods",
+				"eventType", e.EventType(),
+				"object", util.ResourceKeyOf(obj),
+				"virtualTimestamp", e.VirtualTimestamp(),
+			)
+			break
+		}
 		ownerRef := metav1.GetControllerOf(obj)
 		// If the object to be deleted is not a Pod or does not have an owner,
 		// delete it directly.
