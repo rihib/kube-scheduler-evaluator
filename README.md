@@ -152,7 +152,7 @@ func scenarioGenerator1(ch chan<- Event) {
         Namespace:    "default",
       },
       Spec: appsv1.ReplicaSetSpec{
-        // NOTE: A replicaset can only have one Pod. Having multiple Pods is not supported.
+        // NOTE: The ReplicaSet creates as many Pods (tasks of the job) as Replicas; a job may have more than one.
         Replicas: ptr.To[int32](1),
         Selector: &metav1.LabelSelector{
           MatchLabels: podLabels,
