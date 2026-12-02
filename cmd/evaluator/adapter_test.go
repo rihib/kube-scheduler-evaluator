@@ -31,8 +31,7 @@ const (
 	laneTakenAnnotation = "example.com/lane-taken"
 )
 
-func (laneAdapter) Kind() string             { return "lane" }
-func (laneAdapter) OwnedResources() []string { return nil }
+func (laneAdapter) Kind() string { return "lane" }
 
 func (laneAdapter) NodeKeys(n *corev1.Node) (definition.Resources, error) {
 	raw, ok := n.Annotations[lanesAnnotation]
@@ -98,8 +97,8 @@ func (a laneAdapter) WriteAllocation(b *corev1.Binding, allocation definition.Re
 // portAdapter is a second adapter, of another invented kind: a node has ports named by
 // its "example.com/ports" annotation ("a,b,c" gives the keys "port-a", "port-b" and
 // "port-c", 1 each); a Pod asks for a number of ports with "example.com/ports-wanted";
-// the ports it was given are written to "example.com/ports-taken". It takes over the
-// resource "example.com/port-count", which Kubernetes also counts.
+// the ports it was given are written to "example.com/ports-taken". It does not read
+// the resource "example.com/port-count", which Kubernetes also counts.
 type portAdapter struct{}
 
 const (
@@ -109,8 +108,7 @@ const (
 	portCountResource     = "example.com/port-count"
 )
 
-func (portAdapter) Kind() string             { return "port" }
-func (portAdapter) OwnedResources() []string { return []string{portCountResource} }
+func (portAdapter) Kind() string { return "port" }
 
 func (portAdapter) NodeKeys(n *corev1.Node) (definition.Resources, error) {
 	raw, ok := n.Annotations[portsAnnotation]
@@ -477,8 +475,8 @@ func TestRun_FailsWhenACustomSchedulersAllocationDoesNotSatisfyTheRequest(t *tes
 	}
 }
 
-// portAndLaneNode is a node with lanes and ports, which also has the resource the port
-// adapter takes over as an allocatable resource.
+// portAndLaneNode is a node with lanes and ports, which also has the resource
+// "example.com/port-count" as an allocatable resource.
 func portAndLaneNode() *corev1.Node {
 	node := laneNode(1)
 	node.Annotations[portsAnnotation] = "a,b"
@@ -664,8 +662,7 @@ func TestRun_FailsWhenTwoAdaptersHaveTheSameKind(t *testing.T) {
 // Pods.
 type keyAdapter struct{ kind, key string }
 
-func (a keyAdapter) Kind() string             { return a.kind }
-func (a keyAdapter) OwnedResources() []string { return nil }
+func (a keyAdapter) Kind() string { return a.kind }
 func (a keyAdapter) NodeKeys(*corev1.Node) (definition.Resources, error) {
 	return definition.NewResources(map[string]int64{a.key: 1}), nil
 }

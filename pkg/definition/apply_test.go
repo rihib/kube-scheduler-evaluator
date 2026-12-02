@@ -16,8 +16,7 @@ import (
 // stands in for any adapter; Apply knows nothing of its keys.
 type slotAdapter struct{ kind string }
 
-func (a slotAdapter) Kind() string             { return a.kind }
-func (a slotAdapter) OwnedResources() []string { return nil }
+func (a slotAdapter) Kind() string { return a.kind }
 func (a slotAdapter) NodeKeys(*corev1.Node) (Resources, error) {
 	return Resources{}, nil
 }

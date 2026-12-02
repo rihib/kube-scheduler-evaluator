@@ -43,7 +43,7 @@ type PodKey struct {
 type PendingPod struct {
 	Key PodKey
 	// Request is what the Pod asks for of the resources Kubernetes itself knows
-	// (resourcehelper.PodRequests), without the resources an adapter takes over.
+	// (resourcehelper.PodRequests).
 	Request Resources
 	// Details are the request details the adapters read from the Pod, keyed by the
 	// adapter's Kind. An adapter that read nothing has no entry. A RequestDetail is

@@ -25,13 +25,12 @@ var PodResourcesOptions = resourcehelper.PodResourcesOptions{SkipPodLevelResourc
 // Resolver reads the resources of Nodes and Pods through a fixed set of adapters.
 type Resolver struct {
 	adapters []definition.Adapter
-	owned    map[string]string // resource name -> Kind of the adapter that takes it over
 }
 
 // NewResolver returns the Resolver of adapters. With none, it reads only the resources
 // Kubernetes knows. It fails if two adapters have the same Kind, or one has no Kind.
 func NewResolver(adapters []definition.Adapter) (*Resolver, error) {
-	r := &Resolver{adapters: adapters, owned: map[string]string{}}
+	r := &Resolver{adapters: adapters}
 	kinds := map[string]struct{}{}
 	for _, a := range adapters {
 		kind := a.Kind()
@@ -42,12 +41,6 @@ func NewResolver(adapters []definition.Adapter) (*Resolver, error) {
 			return nil, fmt.Errorf("resource.NewResolver: two adapters have the Kind %q", kind)
 		}
 		kinds[kind] = struct{}{}
-		for _, name := range a.OwnedResources() {
-			if other, taken := r.owned[name]; taken {
-				return nil, fmt.Errorf("resource.NewResolver: the resource %q is taken over by both the %q and the %q adapter", name, other, kind)
-			}
-			r.owned[name] = kind
-		}
 	}
 	return r, nil
 }
@@ -57,8 +50,8 @@ func (r *Resolver) Adapters() []definition.Adapter { return r.adapters }
 
 // Node is what a Node contributes to the cluster state and to the record.
 type Node struct {
-	// Capacity is the allocatable resources Kubernetes knows (without the pod count and
-	// the resources an adapter takes over), plus the adapters' keys.
+	// Capacity is the allocatable resources Kubernetes knows (without the pod count),
+	// plus the adapters' keys.
 	Capacity definition.Resources
 	// KeyKinds maps each adapter key to the Kind of the adapter that returned it.
 	KeyKinds map[string]string
@@ -77,9 +70,6 @@ func (r *Resolver) Node(n *corev1.Node) (Node, error) {
 	for name, qty := range n.Status.Allocatable {
 		if name == corev1.ResourcePods {
 			record[string(name)] = qty.String()
-			continue
-		}
-		if _, owned := r.owned[string(name)]; owned {
 			continue
 		}
 		body[string(name)] = quantityOf(name, qty.MilliValue(), qty.Value())
@@ -119,14 +109,10 @@ func quantityOf(name corev1.ResourceName, milli, value int64) int64 {
 }
 
 // PodRequest returns what p requests of the resources Kubernetes knows, as
-// kube-scheduler counts it (resourcehelper.PodRequests), without the resources an adapter
-// takes over.
+// kube-scheduler counts it (resourcehelper.PodRequests).
 func (r *Resolver) PodRequest(p *corev1.Pod) definition.Resources {
 	body := map[string]int64{}
 	for name, qty := range resourcehelper.PodRequests(p, PodResourcesOptions) {
-		if _, owned := r.owned[string(name)]; owned {
-			continue
-		}
 		body[string(name)] = quantityOf(name, qty.MilliValue(), qty.Value())
 	}
 	return definition.NewResources(body)
@@ -179,7 +165,7 @@ func (r *Resolver) Allocation(p *corev1.Pod) (definition.Resources, error) {
 }
 
 // RecordAllocation returns what the bound Pod p holds, in the record's form: the request
-// Kubernetes counts (without what an adapter takes over) and the adapters' allocation.
+// Kubernetes counts and the adapters' allocation.
 func (r *Resolver) RecordAllocation(p *corev1.Pod) (map[string]string, error) {
 	alloc, err := r.Allocation(p)
 	if err != nil {
@@ -187,9 +173,6 @@ func (r *Resolver) RecordAllocation(p *corev1.Pod) (map[string]string, error) {
 	}
 	out := map[string]string{}
 	for name, qty := range resourcehelper.PodRequests(p, PodResourcesOptions) {
-		if _, owned := r.owned[string(name)]; owned {
-			continue
-		}
 		out[string(name)] = qty.String()
 	}
 	for _, name := range alloc.Names() {
