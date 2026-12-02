@@ -31,8 +31,7 @@ type ScenarioOption func(*scenario)
 
 // WithAdapters sets the adapters of the Scenario's runs: zero or more, each for one kind
 // of thing (an adapter's Kind), so two kinds are two adapters. A Scenario that sets
-// none runs with evaluator's own stand-in adapter for the annotation format it
-// understood before callers passed adapters, and its record has no request_detail.
+// none reads only the resources Kubernetes knows, and its record has no request_detail.
 func WithAdapters(adapters ...Adapter) ScenarioOption {
 	return func(s *scenario) { s.adapters = adapters }
 }

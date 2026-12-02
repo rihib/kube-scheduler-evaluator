@@ -42,8 +42,8 @@ func TestResources_GetReturnsTheQuantityOrZero(t *testing.T) {
 }
 
 func TestResources_NamesAreSortedAndSkipZeroQuantities(t *testing.T) {
-	r := NewResources(map[string]int64{"memory": 1, "cpu": 2, "a/b": 0, "gpu-0": 3})
-	want := []string{"cpu", "gpu-0", "memory"}
+	r := NewResources(map[string]int64{"memory": 1, "cpu": 2, "a/b": 0, "lane:0": 3})
+	want := []string{"cpu", "lane:0", "memory"}
 	if got := r.Names(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Names() = %v, want %v", got, want)
 	}
@@ -60,8 +60,8 @@ func TestResources_MapReturnsACopy(t *testing.T) {
 
 func TestResources_AddSumsNameWise(t *testing.T) {
 	a := NewResources(map[string]int64{"cpu": 1000, "memory": 10})
-	b := NewResources(map[string]int64{"cpu": 500, "gpu-0": 700})
-	want := NewResources(map[string]int64{"cpu": 1500, "memory": 10, "gpu-0": 700})
+	b := NewResources(map[string]int64{"cpu": 500, "lane:0": 700})
+	want := NewResources(map[string]int64{"cpu": 1500, "memory": 10, "lane:0": 700})
 	if got := a.Add(b); got != want {
 		t.Errorf("Add = %v, want %v", got, want)
 	}
@@ -69,8 +69,8 @@ func TestResources_AddSumsNameWise(t *testing.T) {
 
 func TestResources_SubSubtractsNameWiseAndMayGoNegative(t *testing.T) {
 	a := NewResources(map[string]int64{"cpu": 1000, "memory": 10})
-	b := NewResources(map[string]int64{"cpu": 400, "gpu-0": 700})
-	want := NewResources(map[string]int64{"cpu": 600, "memory": 10, "gpu-0": -700})
+	b := NewResources(map[string]int64{"cpu": 400, "lane:0": 700})
+	want := NewResources(map[string]int64{"cpu": 600, "memory": 10, "lane:0": -700})
 	if got := a.Sub(b); got != want {
 		t.Errorf("Sub = %v, want %v", got, want)
 	}
@@ -84,11 +84,11 @@ func TestResources_SubOfTheSameQuantitiesEqualsTheEmptyValue(t *testing.T) {
 }
 
 func TestResources_FirstExceedingNamesTheFirstQuantityOverAvailable(t *testing.T) {
-	need := NewResources(map[string]int64{"cpu": 1000, "gpu-0": 600, "memory": 5000})
-	avail := NewResources(map[string]int64{"cpu": 1000, "gpu-0": 500, "memory": 1})
+	need := NewResources(map[string]int64{"cpu": 1000, "lane:0": 600, "memory": 5000})
+	avail := NewResources(map[string]int64{"cpu": 1000, "lane:0": 500, "memory": 1})
 	name, ok := need.FirstExceeding(avail)
-	if !ok || name != "gpu-0" {
-		t.Errorf("FirstExceeding = (%q, %v), want (gpu-0, true)", name, ok)
+	if !ok || name != "lane:0" {
+		t.Errorf("FirstExceeding = (%q, %v), want (lane:0, true)", name, ok)
 	}
 }
 

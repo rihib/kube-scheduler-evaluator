@@ -29,7 +29,7 @@ import (
 // is silently dropped for the scheduler: the binding update that sets spec.nodeName
 // never arrives as the "became assigned" transition that calls Cache.AddPod, so the Pod
 // stays assumed in the scheduler cache forever and WaitForScheduler never sees the
-// scheduler stabilize. Found at openb scale (~5800 Pods), where a run lasts longer than
+// scheduler stabilize. Found at a scale of about 5800 Pods, where a run lasts longer than
 // one resync period; runs that finish within the first resync period never hit it.
 
 // newTestFakeAPIServer returns the fake API server of one run, with the same reactors

@@ -32,7 +32,9 @@ kube-scheduler-evaluator emulates controllers internally, enabling evaluations t
 Import kube-scheduler-evaluator as shown below, implement a scenario generator function, and create a program to execute evaluations.
 The scenario generator function receives an event channel and sends events to the channel to create or delete nodes and jobs (actually ReplicaSets).
 Therefore, users can execute arbitrary scenarios by implementing the scenario generator function.
-Use the `WithScenario` function to pass the scenario name, number of executions, scenario generator function, the scenario's run identity (for the transition record, see below), and which scheduler runs it (`definition.KubeSchedulerSpec` with a registry and kube-scheduler options, or `definition.CustomSchedulerSpec` with a `definition.Scheduler` instead of kube-scheduler) to the kube-scheduler-evaluator. Pass `definition.WithAdapters(...)` as an option to give the scenario's runs adapters, which read and write what evaluator does not know (the keys a node has beyond Kubernetes' own resources, the fine-grained shape of a Pod's request, and the allocation of those keys to a bound Pod); `definition/adaptertest.Check` verifies that an adapter keeps the promises evaluator relies on.
+Use the `WithScenario` function to pass the scenario name, number of executions, scenario generator function, the scenario's run identity (for the transition record, see below), and which scheduler runs it (`definition.KubeSchedulerSpec` with a registry and kube-scheduler options, or `definition.CustomSchedulerSpec` with a `definition.Scheduler` instead of kube-scheduler) to the kube-scheduler-evaluator. Pass `definition.WithAdapters(...)` as an option to give the scenario's runs adapters, which read and write what evaluator does not know (the keys a node has beyond Kubernetes' own resources, the fine-grained shape of a Pod's request, and the allocation of those keys to a bound Pod); `definition/adaptertest.Check` verifies that an adapter keeps the promises evaluator relies on. A scenario that passes no adapter reads only what Kubernetes knows: every resource, extended resources included (for example `example.com/slot`), is counted as an integer next to cpu and memory, and the record has no `request_detail`.
+
+A Pod's execution duration (`definition.ExecutionDurationAnnotationKey`) is optional. A Pod with one completes when it elapses; a Pod without one keeps running until the scenario deletes it or the observation ends. The evaluator has no notion of a deadline: it neither reads nor enforces one.
 
 For implementation details, refer to the [kube-scheduler-evaluator-reference](https://github.com/pfnet/kube-scheduler-evaluator-reference).
 
@@ -118,13 +120,13 @@ func scenarioGenerator1(ch chan<- Event) {
           corev1.ResourceCPU:    resource.MustParse(nodeCPU),
           corev1.ResourceMemory: resource.MustParse(nodeMem),
           corev1.ResourcePods:   resource.MustParse("110"),
-          "nvidia.com/gpu":      resource.MustParse(nodeGPU),
+          "example.com/slot":    resource.MustParse(nodeSlots),
         },
         Allocatable: corev1.ResourceList{
           corev1.ResourceCPU:    resource.MustParse(nodeCPU),
           corev1.ResourceMemory: resource.MustParse(nodeMem),
           corev1.ResourcePods:   resource.MustParse("110"),
-          "nvidia.com/gpu":      resource.MustParse(nodeGPU),
+          "example.com/slot":    resource.MustParse(nodeSlots),
         },
       },
     }
@@ -172,12 +174,12 @@ func scenarioGenerator1(ch chan<- Event) {
                   Requests: corev1.ResourceList{
                     corev1.ResourceCPU:    resource.MustParse(podCPU),
                     corev1.ResourceMemory: resource.MustParse(podMem),
-                    "nvidia.com/gpu":      resource.MustParse(podGPU),
+                    "example.com/slot":    resource.MustParse(podSlots),
                   },
                   Limits: corev1.ResourceList{
                     corev1.ResourceCPU:    resource.MustParse(podCPU),
                     corev1.ResourceMemory: resource.MustParse(podMem),
-                    "nvidia.com/gpu":      resource.MustParse(podGPU),
+                    "example.com/slot":    resource.MustParse(podSlots),
                   },
                 },
               },
@@ -222,6 +224,8 @@ them in Japanese:
 | `release` | リソースを解放する | A `complete` or a `delete` frees them |
 | `register_node` | ノードを登録する | The scenario creates a node |
 | `deregister_node` | ノードを削除する | The scenario deletes a node |
+
+The line of `create_task` carries the task's immutable state. Next to the resource request Kubernetes counts, it has `request_detail` when an adapter reads a fine-grained shape from the Pod's request, keyed by the adapter's Kind. A run without adapters, or a Pod no adapter reads anything from, has no `request_detail`.
 
 Operations the evaluator cannot cause are out of scope: they are recorded when the
 evaluator gains the ability to cause them.

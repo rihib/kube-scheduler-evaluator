@@ -6,13 +6,11 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	evresource "github.com/pfnet/kube-scheduler-evaluator/internal/resource"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -23,8 +21,8 @@ import (
 
 const testUserID = "tester"
 
-// fakeRecordWriter is the Fake writer used by the unit tests below (units/U01.md:
-// "記録の書き出し先...は、evaluator を作るときに外から渡せるようにする...テストで Fake を渡すため").
+// fakeRecordWriter is the Fake writer used by the unit tests below (a record's destination is
+// passed in when the evaluator is built, so that tests can pass a Fake).
 // It keeps the written lines as parsed JSON objects, in order, instead of writing a file.
 //
 // failFromLine, when positive, makes WriteLine fail from that line onwards (1 is the
@@ -68,7 +66,7 @@ func (w *fakeRecordWriter) linesCopy() []map[string]any {
 }
 
 // fakeRecordOptions returns the config options carrying Fakes for the record's writer,
-// the evaluator commit and the hardware info (units/U01.md). Every run of the scenario
+// the evaluator commit and the hardware info. Every run of the scenario
 // is handed the same writer, so that a scenario with more than one iteration leaves the
 // lines of all of its runs in one place, each run starting with its own header line.
 func fakeRecordOptions(w *fakeRecordWriter) []ConfigOption {
@@ -108,7 +106,7 @@ func testNode(cpu, mem string) *corev1.Node {
 	return node
 }
 
-// testReplicaSet builds a one-Pod ReplicaSet (one task, units/U01.md), with the
+// testReplicaSet builds a one-Pod ReplicaSet (one task), with the
 // annotations the evaluator needs to decide when the Pod's execution ends.
 func testReplicaSet(namePrefix, podCPU string, priority int32, executionDuration time.Duration) *appsv1.ReplicaSet {
 	podLabels := map[string]string{"app": namePrefix}
@@ -147,27 +145,6 @@ func testReplicaSet(namePrefix, podCPU string, priority int32, executionDuration
 		},
 	}
 	rs.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
-	return rs
-}
-
-// testGPUNode is testNode with the GPU annotation decisions.md names for a Node
-// (units/U03.md): CountAnnotationKey, naming how many GPUs it has.
-func testGPUNode(cpu, mem string, gpuCount int) *corev1.Node {
-	node := testNode(cpu, mem)
-	node.Annotations = map[string]string{
-		evresource.CountAnnotationKey: strconv.Itoa(gpuCount),
-	}
-	return node
-}
-
-// testGPUReplicaSet is testReplicaSet with the GPU annotations (decisions.md) that a
-// scheduler (the kube-scheduler plugin, or the new entry point that units/U03.md
-// expects to share the same recording path) sets on a Pod it has already placed on the
-// GPUs named by index (e.g. "0" or "0-1"), each holding the share milli names.
-func testGPUReplicaSet(namePrefix, podCPU string, priority int32, executionDuration time.Duration, milli, index string) *appsv1.ReplicaSet {
-	rs := testReplicaSet(namePrefix, podCPU, priority, executionDuration)
-	rs.Spec.Template.Annotations[evresource.MilliAnnotationKey] = milli
-	rs.Spec.Template.Annotations[evresource.IndexAnnotationKey] = index
 	return rs
 }
 
@@ -307,10 +284,8 @@ func TestRun_NormalLifecycle(t *testing.T) {
 		if got := input["params"]; !reflect.DeepEqual(got, wantParams) {
 			t.Errorf("input.params = %v, want %v", got, wantParams)
 		}
-		for _, key := range []string{"trace_name", "trace_version", "input_seed", "rho", "reference_commit"} {
-			if _, ok := input[key]; ok {
-				t.Errorf("input.%s is in the header, but no field of the input is fixed by the evaluator", key)
-			}
+		if len(input) != 3 {
+			t.Errorf("input has the keys %v, want exactly id, seed and params: no field of the input is fixed by the evaluator", input)
 		}
 		execution, ok := header["execution"].(map[string]any)
 		if !ok {
@@ -427,8 +402,7 @@ func TestRun_NormalLifecycle(t *testing.T) {
 		}
 
 		// assign_node and start record at the same virtual time, because internal
-		// execution mode places and starts an instance in the same binding operation
-		// (units/U01.md).
+		// execution mode places and starts an instance in the same binding operation.
 		assignTime, _ := assignRecords[0]["time"].(string)
 		if assignTime == "" {
 			t.Fatalf("assign_node record has no time: %v", assignRecords[0])
@@ -495,7 +469,7 @@ func TestRun_NormalLifecycle(t *testing.T) {
 		if !ok || limit["cpu"] != "1" {
 			t.Errorf("task_immutable.resource_limit.cpu = %v, want 1", imm["resource_limit"])
 		}
-		// One openb row is one job holding exactly one task (units/U01.md), so the job
+		// A ReplicaSet is one job holding exactly one task, so the job
 		// is identified by the task itself.
 		if imm["job_id"] != withImmutable["task_id"] {
 			t.Errorf("task_immutable.job_id = %v, want the task's own id %v", imm["job_id"], withImmutable["task_id"])
@@ -568,7 +542,7 @@ func TestRun_PreemptionCausesDeleteAndRecreate(t *testing.T) {
 		t.Errorf("preempted instance %s should not also have a complete record: %v", preemptedInstanceID, completeRecords)
 	}
 
-	// delete must revert assigned_node (the opposite of complete, units/U01.md): the
+	// delete must revert assigned_node (the opposite of complete): the
 	// preempted instance was bound to a node before it was deleted.
 	deleteAssignedNodeChanges := findTransitions(lines, "delete", preemptedInstanceID)
 	foundAssignedNodeRevert := false
@@ -608,7 +582,7 @@ func TestRun_PreemptionCausesDeleteAndRecreate(t *testing.T) {
 // TestRun_FailsWhenTheRecordWriterFails covers a writer that stops accepting lines in
 // the middle of a run (a full disk, say): the run must report failure, because a record
 // missing some of its transitions is not a record of the run that happened, and the
-// aggregation that reads it later cannot tell the difference (units/U01.md).
+// aggregation that reads it later cannot tell the difference.
 func TestRun_FailsWhenTheRecordWriterFails(t *testing.T) {
 	// Fail from the first transition line, keeping the header line written, so the run
 	// gets as far as producing transitions before the writer starts refusing them.
@@ -644,7 +618,7 @@ func splitRuns(lines []map[string]any) [][]map[string]any {
 }
 
 // TestRun_EachIterationRecordsItsOwnRun covers a scenario run twice in one process
-// (units/U01.md: one record per run). Each run starts from an empty cluster, so each
+// (one record per run). Each run starts from an empty cluster, so each
 // run's record carries the whole of the cluster's state at the start of its own
 // observation period: the Node is registered again, and the Pod's lifecycle is recorded
 // again from create_task to complete.
@@ -782,7 +756,7 @@ func TestRun_InitContainerCountsTowardThePodsRequest(t *testing.T) {
 
 // TestNew_RequiresAPlaceToWriteTheRecordInInternalMode covers New refusing a config
 // that says nothing about where the transition record goes. Internal execution mode
-// always writes one (units/U01.md), so the failure belongs at construction, with the
+// always writes one, so the failure belongs at construction, with the
 // option to set, rather than at the first write of the first run.
 func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 	cfg := WithConfig(testUserID, "", "", "", false, slog.LevelError)
@@ -799,8 +773,7 @@ func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 	}
 }
 
-// TestNew_RefusesACustomSchedulerInExternalMode covers units/U04.md "外部実行モードは、
-// この口の対象にしない": external mode's real cluster runs its own real kube-scheduler, so
+// TestNew_RefusesACustomSchedulerInExternalMode covers external mode: its real cluster runs its own real kube-scheduler, so
 // a scenario asking for a Scheduler of its own must be refused rather than run as if the
 // real kube-scheduler's placements were that Scheduler's result. Like
 // TestNew_RequiresAPlaceToWriteTheRecordInInternalMode, the refusal belongs at
@@ -808,7 +781,7 @@ func TestNew_RequiresAPlaceToWriteTheRecordInInternalMode(t *testing.T) {
 // up, so a later refusal would demand a reachable cluster first.
 func TestNew_RefusesACustomSchedulerInExternalMode(t *testing.T) {
 	// External mode's own config is only validated as strings (consts.NewConstsExternalMode
-	// parses them, touching neither the file nor the cluster), so these stand-in values
+	// parses them, touching neither the file nor the cluster), so these placeholder values
 	// carry the config as far as this refusal.
 	cfg := WithConfig(testUserID, "/nonexistent/kubeconfig", "/registry", "http://127.0.0.1:2379", true, slog.LevelError)
 	eval, err := New(
@@ -822,7 +795,7 @@ func TestNew_RefusesACustomSchedulerInExternalMode(t *testing.T) {
 }
 
 // TestRun_RecordsThePodsPriorityAndNodeSelector covers the rest of the task's immutable
-// state (units/U01.md): the Pod's priority, and its node selector as the task's
+// state: the Pod's priority, and its node selector as the task's
 // placement_constraint (research.md section 10.2).
 func TestRun_RecordsThePodsPriorityAndNodeSelector(t *testing.T) {
 	lines := runEvaluator(t, func(ch chan<- definition.Event) {
@@ -855,124 +828,40 @@ func TestRun_RecordsThePodsPriorityAndNodeSelector(t *testing.T) {
 	}
 }
 
-// TestRun_RegistersPerGPUNodeCapacity covers a GPU Node (units/U03.md): register_node's
-// resource_capacity must carry one entry per GPU (gpuCapacityMilli each), alongside the
-// Node's ordinary cpu/memory capacity, not just the ordinary capacity on its own.
-func TestRun_RegistersPerGPUNodeCapacity(t *testing.T) {
-	lines := runEvaluator(t, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 2), 0)
-	})
-
-	capacityRecords := findTransitions(lines, "register_node", "")
-	var after map[string]any
-	for _, r := range capacityRecords {
-		if r["state"] == "resource_capacity" {
-			after, _ = r["after"].(map[string]any)
-			break
-		}
-	}
-	if after == nil {
-		t.Fatalf("no register_node resource_capacity record found in %v", capacityRecords)
-	}
-	if after["cpu"] != "4" {
-		t.Errorf("registered node cpu capacity = %v, want 4 (the per-GPU entries must not replace the ordinary capacity)", after["cpu"])
-	}
-	if after["gpu-0"] != "1000" {
-		t.Errorf("registered node gpu-0 capacity = %v, want 1000", after["gpu-0"])
-	}
-	if after["gpu-1"] != "1000" {
-		t.Errorf("registered node gpu-1 capacity = %v, want 1000", after["gpu-1"])
-	}
-}
-
-// TestRun_RecordsPerGPUAllocatedResource covers a Pod placed on a fraction of one GPU
-// (units/U03.md): assign_node's allocated_resource must carry the per-GPU share the
-// Pod's gpu-milli annotation names, keyed by the GPU index its gpu-index annotation
-// names (decisions.md), alongside the Pod's ordinary cpu allocation.
-func TestRun_RecordsPerGPUAllocatedResource(t *testing.T) {
-	lines := runEvaluator(t, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUReplicaSet("gpu-share", "1", 0, 10*time.Second, "500", "0"), 0)
-	})
-
-	after := assignNodeAllocatedResourceAfterOf(t, lines)
-	if after["cpu"] != "1" {
-		t.Errorf("assign_node allocated_resource.cpu = %v, want 1 (the per-GPU entry must not replace the ordinary allocation)", after["cpu"])
-	}
-	if after["gpu-0"] != "500" {
-		t.Errorf("assign_node allocated_resource.gpu-0 = %v, want 500", after["gpu-0"])
-	}
-}
-
-// TestRun_RecordsAllocatedResourceAcrossSeveralGPUs covers a Pod placed on more than
-// one whole GPU (units/U03.md): the gpu-index annotation names every GPU the Pod holds,
-// "-"-joined (decisions.md), and assign_node's allocated_resource must carry one entry
-// per GPU named, each holding the Pod's gpu-milli share.
-func TestRun_RecordsAllocatedResourceAcrossSeveralGPUs(t *testing.T) {
-	lines := runEvaluator(t, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 2), 0)
-		rs := testGPUReplicaSet("gpu-whole", "1", 0, 10*time.Second, "1000", "0-1")
-		rs.Spec.Template.Annotations[evresource.CountAnnotationKey] = "2"
-		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
-	})
-
-	after := assignNodeAllocatedResourceAfterOf(t, lines)
-	if after["gpu-0"] != "1000" {
-		t.Errorf("assign_node allocated_resource.gpu-0 = %v, want 1000", after["gpu-0"])
-	}
-	if after["gpu-1"] != "1000" {
-		t.Errorf("assign_node allocated_resource.gpu-1 = %v, want 1000", after["gpu-1"])
-	}
-}
-
-// TestRun_FailsWhenAnAllocatedResourceKeyIsNotInNodeCapacity covers a Pod whose
-// gpu-index names a GPU the Node it is bound to never registered a resource_capacity
-// entry for (here, a Pod naming two GPUs, bound to a Node with only one GPU registered): assign_node's allocated_resource must
-// not carry that key, so the aggregation cannot count usage of capacity the Node was
-// never recorded as having, and the run must fail so that the record left behind, which
-// is now missing an allocation the Pod really held, is not taken for a complete one.
-func TestRun_FailsWhenAnAllocatedResourceKeyIsNotInNodeCapacity(t *testing.T) {
+// TestRun_WithoutAdaptersCountsAnExtendedResourceAsAnInteger covers a Scenario that
+// passes no adapter: a resource Kubernetes knows by name (here an extended resource) is
+// counted as an integer next to cpu and memory, in the node's resource_capacity and the
+// Pod's allocated_resource, and annotations only an adapter would read change nothing.
+func TestRun_WithoutAdaptersCountsAnExtendedResourceAsAnInteger(t *testing.T) {
 	w := &fakeRecordWriter{}
 	code := runEvaluatorExitCode(t, w, 1, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
-		rs := testGPUReplicaSet("gpu-overrun", "1", 0, 10*time.Second, "1000", "0-1")
-		rs.Spec.Template.Annotations[evresource.CountAnnotationKey] = "2"
+		node := testNode("4", "8Gi")
+		node.Status.Allocatable["nvidia.com/gpu"] = resource.MustParse("2")
+		node.Annotations = map[string]string{lanesAnnotation: "3"}
+		rs := testReplicaSet("extended", "1", 0, 10*time.Second)
+		rs.Spec.Template.Spec.Containers[0].Resources.Requests["nvidia.com/gpu"] = resource.MustParse("1")
+		rs.Spec.Template.Annotations[laneShareAnnotation] = "40"
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
 		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
 	})
-	if code == 0 {
-		t.Errorf("evaluator.Run: expected a non-zero exit code when an allocated_resource key is not in the node's resource_capacity, got 0")
+	if code != 0 {
+		t.Fatalf("evaluator.Run: exit code %d", code)
 	}
+	lines := w.linesCopy()
 
-	after := assignNodeAllocatedResourceAfterOf(t, w.linesCopy())
-	if after["gpu-0"] != "1000" {
-		t.Errorf("assign_node allocated_resource.gpu-0 = %v, want 1000", after["gpu-0"])
+	capacity := registerNodeCapacity(t, lines)
+	if capacity["nvidia.com/gpu"] != "2" || capacity["cpu"] != "4" {
+		t.Errorf("register_node resource_capacity = %v, want cpu 4 and nvidia.com/gpu 2", capacity)
 	}
-	if _, ok := after["gpu-1"]; ok {
-		t.Errorf("assign_node allocated_resource = %v, want no gpu-1 entry: the Node only registered gpu-0", after)
+	if _, ok := capacity["lane:0"]; ok {
+		t.Errorf("register_node resource_capacity = %v, want no adapter key: no adapter was passed", capacity)
 	}
-}
-
-// TestRun_FailsWhenAPodsGPUAllocationCannotBeComputed covers a Pod that asks for a GPU
-// (gpu-milli set) but, for whatever reason, reaches bind time with no gpu-index
-// annotation (units/U03.md: a bug upstream of the recording path, not a Pod this
-// experiment models as using no GPU). The run must fail, but quickly:
-// PodScheduled must not return this error to the bind reactor, which
-// would make kube-scheduler retry the bind indefinitely instead of failing, and would
-// only surface as a 30-second test timeout instead of a real failure signal.
-func TestRun_FailsWhenAPodsGPUAllocationCannotBeComputed(t *testing.T) {
-	w := &fakeRecordWriter{}
-	start := time.Now()
-	code := runEvaluatorExitCode(t, w, 1, func(ch chan<- definition.Event) {
-		rs := testReplicaSet("gpu-no-index", "1", 0, 10*time.Second)
-		rs.Spec.Template.Annotations[evresource.MilliAnnotationKey] = "500"
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
-	})
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Errorf("evaluator.Run took %v, want it to fail quickly instead of waiting out a retry loop or the test's context timeout", elapsed)
+	allocated := assignNodeAllocatedResourceAfterOf(t, lines)
+	if allocated["nvidia.com/gpu"] != "1" || allocated["cpu"] != "1" {
+		t.Errorf("assign_node allocated_resource = %v, want cpu 1 and nvidia.com/gpu 1", allocated)
 	}
-	if code == 0 {
-		t.Fatalf("evaluator.Run: expected a non-zero exit code when a Pod's GPU allocation cannot be computed, got 0")
+	if imm := createTaskImmutable(t, lines); imm["request_detail"] != nil {
+		t.Errorf("request_detail = %v, want none for a run without adapters", imm["request_detail"])
 	}
 }
 

@@ -26,9 +26,9 @@ type Evaluator interface {
 // ErrCustomSchedulerInExternalMode is returned by New when a Scenario asks to be run with
 // a Scheduler of its own (definition.CustomSchedulerSpec) in external execution mode.
 // External mode's real cluster runs its own real kube-scheduler and has nowhere to run
-// another one (units/U04.md "外部実行モードは、この口の対象にしない"), so running the
-// scenario anyway would silently ignore the Scheduler the caller asked for and report the
-// real kube-scheduler's placements as that Scheduler's result.
+// another one, so running the scenario anyway would silently ignore the Scheduler the
+// caller asked for and report the real kube-scheduler's placements as that Scheduler's
+// result.
 var ErrCustomSchedulerInExternalMode = errors.New("a CustomSchedulerSpec cannot run in external execution mode")
 
 // New creates a new Evaluator instance.
@@ -145,7 +145,7 @@ type config struct {
 	etcdURL        string
 
 	// recordOutputDir is the folder the transition record (research.md section 11.5)
-	// is written to in internal execution mode (units/U01.md). It is unused in
+	// is written to in internal execution mode. It is unused in
 	// external mode, where this record is out of scope. WithConfig requires either it
 	// or a RecordWriterFactory override in internal mode.
 	recordOutputDir string
@@ -178,14 +178,14 @@ type HardwareInfoProvider = record.HardwareInfoProvider
 type ConfigOption func(*config)
 
 // WithRecordOutputDir sets the folder the transition record is written to
-// (research.md section 11.5, units/U01.md). Required in internal execution mode,
+// (research.md section 11.5). Required in internal execution mode,
 // unless WithRecordWriterFactory is also given.
 func WithRecordOutputDir(dir string) ConfigOption {
 	return func(c *config) { c.recordOutputDir = dir }
 }
 
 // WithRecordWriterFactory overrides how the transition record is written. Tests use
-// this to pass a Fake instead of writing to a file (units/U01.md).
+// this to pass a Fake instead of writing to a file.
 func WithRecordWriterFactory(fn RecordWriterFactory) ConfigOption {
 	return func(c *config) { c.recordWriterFactory = fn }
 }
@@ -197,8 +197,7 @@ func WithVersionProvider(fn VersionProvider) ConfigOption {
 }
 
 // WithHardwareInfoProvider overrides how the machine's hardware information is
-// obtained for the transition record's header. Tests use this to pass a Fake
-// (units/U01.md).
+// obtained for the transition record's header. Tests use this to pass a Fake.
 func WithHardwareInfoProvider(fn HardwareInfoProvider) ConfigOption {
 	return func(c *config) { c.hardwareInfoProvider = fn }
 }
@@ -206,7 +205,7 @@ func WithHardwareInfoProvider(fn HardwareInfoProvider) ConfigOption {
 // WithConfig creates a config instance for the evaluator. In internal execution mode,
 // opts must include WithRecordOutputDir or WithRecordWriterFactory: without one of
 // them, New would only fail once the first run tries to write the transition record,
-// with a confusing "no such file or directory" (units/U01.md requires this record).
+// with a confusing "no such file or directory".
 func WithConfig(
 	userID, kubeconfigPath, etcdPrefix, etcdURL string,
 	externalMode bool,

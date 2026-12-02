@@ -26,21 +26,12 @@ var PodResourcesOptions = resourcehelper.PodResourcesOptions{SkipPodLevelResourc
 type Resolver struct {
 	adapters []definition.Adapter
 	owned    map[string]string // resource name -> Kind of the adapter that takes it over
-	// recordDetail is false only for the stand-in adapter used when the Scenario passes
-	// none: such a run's record has no request_detail.
-	recordDetail bool
 }
 
-// NewResolver returns the Resolver of adapters. With none, it uses the stand-in adapter
-// for the annotation format evaluator understood before callers passed adapters. It
-// fails if two adapters have the same Kind, or one has no Kind.
+// NewResolver returns the Resolver of adapters. With none, it reads only the resources
+// Kubernetes knows. It fails if two adapters have the same Kind, or one has no Kind.
 func NewResolver(adapters []definition.Adapter) (*Resolver, error) {
-	recordDetail := true
-	if len(adapters) == 0 {
-		adapters = []definition.Adapter{NewAnnotationAdapter()}
-		recordDetail = false
-	}
-	r := &Resolver{adapters: adapters, owned: map[string]string{}, recordDetail: recordDetail}
+	r := &Resolver{adapters: adapters, owned: map[string]string{}}
 	kinds := map[string]struct{}{}
 	for _, a := range adapters {
 		kind := a.Kind()
@@ -158,11 +149,8 @@ func (r *Resolver) PodDetails(p *corev1.Pod) (map[string]definition.RequestDetai
 }
 
 // RecordRequestDetail returns the request details of p as the record writes them, keyed
-// by the adapter's Kind, or nil if there are none or the run's adapters are the stand-in.
+// by the adapter's Kind, or nil if there are none.
 func (r *Resolver) RecordRequestDetail(p *corev1.Pod) (map[string]json.RawMessage, error) {
-	if !r.recordDetail {
-		return nil, nil
-	}
 	details, err := r.PodDetails(p)
 	if err != nil {
 		return nil, err

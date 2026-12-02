@@ -74,9 +74,8 @@ func (m *manager) Run(ctx context.Context) (err error) {
 		}
 	} else {
 		// A Scenario with a CustomSchedulerSpec never reaches here: external execution
-		// mode has nowhere to run a Scheduler of its own (units/U04.md "外部実行モード
-		// は、この口の対象にしない"), so evaluator.New refuses that combination at
-		// construction (ErrCustomSchedulerInExternalMode).
+		// mode has nowhere to run a Scheduler of its own, so evaluator.New refuses
+		// that combination at construction (ErrCustomSchedulerInExternalMode).
 		if err := cluster.InitClusterExternalMode(ctx, m.resourceManager); err != nil {
 			return err
 		}
@@ -200,7 +199,7 @@ func (m *manager) nextDeleteEventsBefore(ctx context.Context, e event.Event) (ev
 	}
 	// This delete event comes from the Pod's execution duration elapsing, not from a
 	// scenario-defined deletion or a preemption, so it records as "complete" rather
-	// than "delete" (research.md section 11.5, units/U01.md).
+	// than "delete" (research.md section 11.5).
 	deleteEvent.SetCompletion(true)
 	return deleteEvent, nil
 }

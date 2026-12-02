@@ -92,7 +92,7 @@ func NewManager(
 // reset, a Node from a previous run would stay registered in the fake API server,
 // visible to the scheduler, with no register_node record in the new run's transition
 // record: the record would then miss part of "すべての mutable state の値" at the
-// start of the observation period (units/U01.md), or the run would fail outright on a
+// start of the observation period, or the run would fail outright on a
 // Node whose name the scenario fixes. Creating the Pod recorder with it also clears
 // tasksCreated and completionMarked, which otherwise kept growing for the life of the
 // evaluator and could carry a stale completion mark into the next run.
@@ -201,11 +201,11 @@ func InitCluster(
 			return err
 		}
 	case definition.CustomSchedulerSpec:
-		// spec.New comes from outside evaluator (the reference repository that builds
-		// the Scenario), so it is checked at this boundary, together with the Scheduler
-		// it returns: a nil Scheduler would leave m.customScheduler nil, sending
-		// WaitForScheduler into the kube-scheduler path, where m.handlerTracker (never
-		// set for a CustomSchedulerSpec run) is nil and panics.
+		// spec.New comes from the caller that builds the Scenario, so it is checked
+		// at this boundary, together with the Scheduler it returns: a nil Scheduler
+		// would leave m.customScheduler nil, sending WaitForScheduler into the
+		// kube-scheduler path, where m.handlerTracker (never set for a
+		// CustomSchedulerSpec run) is nil and panics.
 		if spec.New == nil {
 			return fmt.Errorf("cluster.InitCluster: CustomSchedulerSpec.New is nil")
 		}
@@ -233,8 +233,8 @@ func InitCluster(
 // holds this instead of returning it to the bind reactor, which would otherwise make
 // kube-scheduler retry the bind indefinitely instead of failing). A run whose record
 // lost lines, or hit a Pod it could not record the allocation of, is not a record of
-// the run that happened, and nothing downstream can tell the difference (U04
-// aggregates it as if it were complete), so the caller must fail the run instead of
+// the run that happened, and nothing downstream can tell the difference (an aggregation
+// reads it as if it were complete), so the caller must fail the run instead of
 // reporting success.
 func StopCluster(ctx context.Context, mng Manager) error {
 	var m *manager

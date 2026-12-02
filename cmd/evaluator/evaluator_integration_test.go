@@ -17,10 +17,10 @@ import (
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 )
 
-// TestRun_WritesOneRecordFilePerRun covers one real run of the evaluator (units/U01.md:
+// TestRun_WritesOneRecordFilePerRun covers one real run of the evaluator:
 // the record's output directory is real, and the computer information is real; only
 // the evaluator commit is irrelevant here and left to its real implementation too,
-// since it does not depend on any external resource). It checks that exactly one JSONL
+// since it does not depend on any external resource. It checks that exactly one JSONL
 // file is created, and that the real file.Writer preserves the same operation sequence
 // the unit tests check through the Fake writer (create_task -> assign_node -> start ->
 // complete -> release), so a divergence between the Fake and the real Writer (a dropped

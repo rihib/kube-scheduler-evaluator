@@ -16,8 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// laneAdapter is an adapter of an invented kind, written to look nothing like the
-// annotation format evaluator used to understand: a node has numbered lanes ("lane:<i>",
+// laneAdapter is an adapter of an invented kind: a node has numbered lanes ("lane:<i>",
 // 100 each) named by its "example.com/lanes" annotation; a Pod asks for a share of one
 // lane with "example.com/lane-share"; the lane it was given is written to
 // "example.com/lane-taken" as "<key>=<quantity>". An allocation satisfies a request when
@@ -350,16 +349,6 @@ func TestRun_WritesNoRequestDetailForAPodThatAsksNothingOfTheAdapters(t *testing
 	}
 }
 
-func TestRun_WritesNoRequestDetailWhenTheScenarioPassesNoAdapter(t *testing.T) {
-	lines := runCustomSchedulerEvaluator(t, newFirstFitScheduler, func(ch chan<- definition.Event) {
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPUNode("4", "8Gi", 1), 0)
-		ch <- definition.NewEvent(definition.EventTypeCreate, testGPURequestReplicaSet("gpu-share", "1", 10*time.Second, "500", ""), 0)
-	})
-	if imm := createTaskImmutable(t, lines); imm["request_detail"] != nil {
-		t.Errorf("request_detail = %v, want none for a run without adapters", imm["request_detail"])
-	}
-}
-
 // TestRun_RecordsTheAdapterKeysNextToTheNodesAllocatableResources covers a node's
 // resource_capacity: the keys the adapter returned, under the names it gave them, next to
 // what Kubernetes counts.
@@ -590,6 +579,55 @@ func TestRun_TheClusterStateLeavesOutAResourceAnAdapterTakesOver(t *testing.T) {
 		return
 	}
 	t.Fatalf("the scheduler never saw a pending Pod")
+}
+
+// TestRun_TheClusterStateCarriesTheWholeCapacityOfAnAdaptersKeys covers the keys of an
+// adapter in the ClusterState: a node's Capacity stays the same as Pods are placed, as
+// opposed to its Free, so that a Scheduler that sizes a Pod against the node's capacity is
+// not handed one that shrinks under it.
+func TestRun_TheClusterStateCarriesTheWholeCapacityOfAnAdaptersKeys(t *testing.T) {
+	var states []definition.ClusterState
+	capture := func() (definition.Scheduler, error) {
+		return schedulerFunc(func(ctx context.Context, s definition.ClusterState) ([]definition.Decision, error) {
+			states = append(states, s)
+			first, _ := adapterFirstFit()
+			return first.Schedule(ctx, s)
+		}), nil
+	}
+	const nodeName = "lane-capacity-node"
+	w := &fakeRecordWriter{}
+	code := runWithAdapters(t, w, definition.CustomSchedulerSpec{New: capture}, []definition.Adapter{laneAdapter{}}, func(ch chan<- definition.Event) {
+		node := laneNode(2)
+		node.Name = nodeName
+		ch <- definition.NewEvent(definition.EventTypeCreate, node, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, laneReplicaSet("first", 10*time.Second, "50", ""), 0)
+		// A second Pod submitted a second later, so that the scheduler is handed a state
+		// while the first Pod still holds part of a lane.
+		ch <- definition.NewEvent(definition.EventTypeCreate, laneReplicaSet("second", time.Second, "50", ""), time.Second)
+	})
+	if code != 0 {
+		t.Fatalf("evaluator.Run: exit code %d", code)
+	}
+
+	var node definition.Node
+	found := false
+	for _, s := range states {
+		if _, ok := pendingPodNamed(s, "second-"); !ok {
+			continue
+		}
+		if node, found = nodeNamed(s, nodeName); found {
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("the node never appeared in a ClusterState in which the second pod was pending")
+	}
+	if got := node.Capacity.Get("lane:0") + node.Capacity.Get("lane:1"); got != 200 {
+		t.Errorf("Capacity of the lane keys = %d, want 200 (2 lanes of 100 each)", got)
+	}
+	if got := node.Free.Get("lane:0") + node.Free.Get("lane:1"); got != 150 {
+		t.Errorf("Free of the lane keys = %d, want 150 (200 less the 50 the first pod holds)", got)
+	}
 }
 
 func TestRun_FailsWhenAnAdaptersKeyIsAResourceKubernetesKnows(t *testing.T) {
