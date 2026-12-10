@@ -73,8 +73,8 @@ func TestWaitForScheduler_discardsTheActionsTheFakeAPIServerRecorded(t *testing.
 		name string
 		spec definition.SchedulerSpec
 	}{
-		{"kube-scheduler", definition.KubeSchedulerSpec{}},
-		{"カスタムスケジューラ", definition.CustomSchedulerSpec{New: func() (definition.Scheduler, error) { return noDecisionScheduler{}, nil }}},
+		{"kube-scheduler の道", definition.KubeSchedulerSpec{}},
+		{"カスタムスケジューラの道", definition.CustomSchedulerSpec{New: func() (definition.Scheduler, error) { return noDecisionScheduler{}, nil }}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
