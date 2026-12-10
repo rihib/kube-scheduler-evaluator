@@ -22,8 +22,6 @@ func (noDecisionScheduler) Schedule(context.Context, definition.ClusterState) ([
 	return nil, nil
 }
 
-// newTestRunningManager returns an internal-mode manager whose run has been started with
-// InitCluster for schedulerSpec, and the fake API server of that run.
 func newTestRunningManager(t *testing.T, schedulerSpec definition.SchedulerSpec) (*manager, *fakeclientset.Clientset) {
 	t.Helper()
 	c, err := consts.NewConsts(
