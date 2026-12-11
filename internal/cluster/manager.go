@@ -131,7 +131,7 @@ type manager struct {
 	// and podRecorder are the fake API server and the recorder of one run, created for
 	// each run by resetFakeCluster, so both are nil until the first InitCluster.
 	client      kubernetes.Interface
-	podRecorder *pod.Recorder // internal mode only
+	podRecorder *pod.Recorder
 
 	// Initialized in InitCluster or InitClusterExternalMode for each run, and released in StopCluster.
 	// A run is one iteration of a scenario.
@@ -402,6 +402,18 @@ func (m *manager) WaitForScheduler(ctx context.Context) error {
 		// so only monitor pod state changes.
 		return m.podManager.WaitForPodActivityStable(ctx)
 	}
+	if err := m.waitForInternalScheduler(ctx); err != nil {
+		return err
+	}
+	fakeClient, ok := m.client.(*fakeclientset.Clientset)
+	if !ok {
+		return fmt.Errorf("cluster.WaitForScheduler: the internal-mode client is %T, want *fake.Clientset", m.client)
+	}
+	fakeClient.ClearActions()
+	return nil
+}
+
+func (m *manager) waitForInternalScheduler(ctx context.Context) error {
 	if err := m.syncReplicaSet(ctx); err != nil {
 		return err
 	}
