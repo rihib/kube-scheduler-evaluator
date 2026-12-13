@@ -1,6 +1,8 @@
 package evaluator
 
 import (
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -126,5 +128,18 @@ func TestRun_RejectUnschedulable_RejectsWhatACustomSchedulerLeavesUnplaced(t *te
 	}
 	if got := len(findTransitions(lines, "complete", "")); got != 1 {
 		t.Errorf("got %d complete lines, want 1 (the Pod that fit)", got)
+	}
+}
+
+func TestNew_RefusesToRejectUnschedulablePodsInExternalMode(t *testing.T) {
+	cfg := WithConfig(testUserID, "/nonexistent/kubeconfig", "/registry", "http://127.0.0.1:2379", true, slog.LevelError)
+	eval, err := New(
+		cfg,
+		WithMetricStores(),
+		WithScenario("test", 1, func(chan<- definition.Event) {}, testIdentity(), definition.KubeSchedulerSpec{},
+			definition.WithUnschedulablePolicy(definition.RejectUnschedulable)),
+	)
+	if !errors.Is(err, ErrRejectInExternalMode) {
+		t.Errorf("evaluator.New returned (%v, %v), want an error matching ErrRejectInExternalMode", eval, err)
 	}
 }
