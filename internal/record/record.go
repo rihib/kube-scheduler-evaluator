@@ -38,6 +38,7 @@ const (
 	OpComplete       = "complete"
 	OpDelete         = "delete"
 	OpRelease        = "release"
+	OpReject         = "reject"
 	OpRegisterNode   = "register_node"
 	OpDeregisterNode = "deregister_node"
 )
@@ -164,6 +165,7 @@ type Manager interface {
 	Complete(taskID, instanceID string)
 	// Delete records an instance's deletion, including reverting assigned_node.
 	Delete(taskID, instanceID string)
+	Reject(taskID, instanceID string)
 }
 
 func NewManager(writerFactory WriterFactory, versionProvider VersionProvider, hardwareInfoProvider HardwareInfoProvider) Manager {
@@ -461,6 +463,20 @@ func (m *manager) Delete(taskID, instanceID string) {
 		inst.assignedNode = ""
 	}
 	m.release(taskID, instanceID)
+}
+
+func (m *manager) Reject(taskID, instanceID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inst := m.instances[instanceID]
+	var beforeStatus any
+	if inst != nil && inst.status != "" {
+		beforeStatus = inst.status
+	}
+	m.write(OpReject, instanceID, taskID, StateInstanceStatus, "", beforeStatus, "rejected", nil)
+	if inst != nil {
+		inst.status = "rejected"
+	}
 }
 
 // release records the release operation, if the instance has an allocation.

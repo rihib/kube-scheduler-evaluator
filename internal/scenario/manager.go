@@ -38,6 +38,7 @@ func NewManager(
 		schedulerSpec:       s.SchedulerSpec(),
 		runIdentity:         s.RunIdentity(),
 		adapters:            s.Adapters(),
+		unschedulablePolicy: s.UnschedulablePolicy(),
 	}
 }
 
@@ -53,6 +54,7 @@ type manager struct {
 	schedulerSpec       definition.SchedulerSpec
 	runIdentity         definition.RunIdentity
 	adapters            []definition.Adapter
+	unschedulablePolicy definition.UnschedulablePolicy
 }
 
 type nextEventDefinitionFn func(context.Context) <-chan definition.Event
@@ -220,6 +222,11 @@ func (m *manager) processEvent(ctx context.Context, e event.Event) error {
 	}
 	if err := m.resourceManager.WaitForScheduler(ctx); err != nil {
 		return err
+	}
+	if m.unschedulablePolicy == definition.RejectUnschedulable {
+		if err := m.resourceManager.RejectUnscheduled(ctx); err != nil {
+			return err
+		}
 	}
 
 	runningPods, err := m.resourceManager.ListPodsByPhase(corev1.PodRunning)

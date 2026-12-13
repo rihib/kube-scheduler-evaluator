@@ -24,6 +24,9 @@ type Scenario interface {
 	// this itself: it does not know how the input was produced or how the scheduler
 	// profile was configured, so the caller supplies it.
 	RunIdentity() RunIdentity
+	// UnschedulablePolicy returns what a run does with a Pod no node can hold (see
+	// WithUnschedulablePolicy).
+	UnschedulablePolicy() UnschedulablePolicy
 }
 
 // ScenarioOption customizes a Scenario returned by NewScenario.
@@ -34,6 +37,23 @@ type ScenarioOption func(*scenario)
 // none reads only the resources Kubernetes knows, and its record has no request_detail.
 func WithAdapters(adapters ...Adapter) ScenarioOption {
 	return func(s *scenario) { s.adapters = adapters }
+}
+
+// UnschedulablePolicy is what a run does with a Pod that the scheduler, once it has settled,
+// has not placed.
+type UnschedulablePolicy int
+
+const (
+	// WaitUnschedulable keeps the Pod waiting, so that it is placed when a node frees up.
+	WaitUnschedulable UnschedulablePolicy = iota
+	// RejectUnschedulable ends the Pod's task and records its instance as rejected.
+	RejectUnschedulable
+)
+
+// WithUnschedulablePolicy sets what the Scenario's runs do with a Pod no node can hold.
+// A Scenario that sets none keeps such a Pod waiting (WaitUnschedulable).
+func WithUnschedulablePolicy(policy UnschedulablePolicy) ScenarioOption {
+	return func(s *scenario) { s.unschedulablePolicy = policy }
 }
 
 // NewScenario creates a new Scenario instance. schedulerSpec names the scheduler that
@@ -72,6 +92,8 @@ type scenario struct {
 	schedulerSpec SchedulerSpec
 	runIdentity   RunIdentity
 	adapters      []Adapter
+
+	unschedulablePolicy UnschedulablePolicy
 }
 
 func (s *scenario) ScenarioID() string {
@@ -99,6 +121,10 @@ func (s *scenario) SchedulerSpec() SchedulerSpec {
 
 func (s *scenario) RunIdentity() RunIdentity {
 	return s.runIdentity
+}
+
+func (s *scenario) UnschedulablePolicy() UnschedulablePolicy {
+	return s.unschedulablePolicy
 }
 
 func (s *scenario) Adapters() []Adapter {

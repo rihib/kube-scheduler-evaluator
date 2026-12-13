@@ -18,6 +18,7 @@ import (
 	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
@@ -42,6 +43,7 @@ type Manager interface {
 	LengthOfPodsWithDeletedOwner() int
 	IsAnyPodsRemaining() (bool, error)
 	IsAnyScheduledAtRemaining(context.Context) bool
+	RejectUnscheduled(context.Context) error
 }
 
 func NewManager(
@@ -94,7 +96,7 @@ func NewManager(
 // record: the record would then miss part of "すべての mutable state の値" at the
 // start of the observation period, or the run would fail outright on a
 // Node whose name the scenario fixes. Creating the Pod recorder with it also clears
-// tasksCreated and completionMarked, which otherwise kept growing for the life of the
+// tasksCreated and deletionKinds, which otherwise kept growing for the life of the
 // evaluator and could carry a stale completion mark into the next run.
 //
 // collectCompletions tells the Pod recorder whether to build up ClusterState.Completed,
@@ -405,9 +407,16 @@ func (m *manager) WaitForScheduler(ctx context.Context) error {
 	if err := m.waitForInternalScheduler(ctx); err != nil {
 		return err
 	}
+	if err := m.discardRecordedActions(); err != nil {
+		return fmt.Errorf("cluster.WaitForScheduler: %w", err)
+	}
+	return nil
+}
+
+func (m *manager) discardRecordedActions() error {
 	fakeClient, ok := m.client.(*fakeclientset.Clientset)
 	if !ok {
-		return fmt.Errorf("cluster.WaitForScheduler: the internal-mode client is %T, want *fake.Clientset", m.client)
+		return fmt.Errorf("the internal-mode client is %T, want *fake.Clientset", m.client)
 	}
 	fakeClient.ClearActions()
 	return nil
@@ -613,6 +622,49 @@ func (m *manager) IsAnyPodsRemaining() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func (m *manager) RejectUnscheduled(ctx context.Context) error {
+	if m.consts.IsExternalMode() {
+		return fmt.Errorf("cluster.RejectUnscheduled: rejecting is not supported in external execution mode")
+	}
+	pods, err := m.client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("cluster.RejectUnscheduled: failed to list pods: %w", err)
+	}
+	rejected := false
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Spec.NodeName != "" {
+			continue
+		}
+		rejected = true
+		if owner := metav1.GetControllerOf(p); owner != nil && owner.Kind == "ReplicaSet" {
+			err := m.client.AppsV1().ReplicaSets(p.Namespace).Delete(ctx, owner.Name, metav1.DeleteOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("cluster.RejectUnscheduled: failed to delete replicaset %s/%s: %w", p.Namespace, owner.Name, err)
+			}
+		}
+		m.podRecorder.MarkRejection(util.ResourceKeyOf(p))
+		if err := m.client.CoreV1().Pods(p.Namespace).Delete(ctx, p.Name, metav1.DeleteOptions{}); err != nil {
+			return fmt.Errorf("cluster.RejectUnscheduled: failed to delete pod %s: %w", util.ResourceKeyOf(p), err)
+		}
+	}
+	if rejected {
+		waitCtx, cancel := context.WithTimeout(ctx, consts.DefaultTimeout)
+		defer cancel()
+		remaining, err := m.client.CoreV1().Pods("").List(waitCtx, metav1.ListOptions{})
+		if err != nil {
+			return fmt.Errorf("cluster.RejectUnscheduled: failed to list pods: %w", err)
+		}
+		if err := m.waitForInformerCaughtUp(waitCtx, remaining.Items); err != nil {
+			return fmt.Errorf("cluster.RejectUnscheduled: %w", err)
+		}
+	}
+	if err := m.discardRecordedActions(); err != nil {
+		return fmt.Errorf("cluster.RejectUnscheduled: %w", err)
+	}
+	return nil
 }
 
 func (m *manager) IsAnyScheduledAtRemaining(ctx context.Context) bool {

@@ -108,3 +108,49 @@ func TestWaitForScheduler_discardsTheActionsTheFakeAPIServerRecorded(t *testing.
 		})
 	}
 }
+
+func TestRejectUnscheduled_discardsTheActionsTheFakeAPIServerRecorded(t *testing.T) {
+	tests := []struct {
+		name string
+		spec definition.SchedulerSpec
+	}{
+		{"kube-scheduler の道", definition.KubeSchedulerSpec{}},
+		{"カスタムスケジューラの道", definition.CustomSchedulerSpec{New: func() (definition.Scheduler, error) { return noDecisionScheduler{}, nil }}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, fakeClient := newTestRunningManager(t, tt.spec)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+				Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{
+					corev1.ResourceCPU:  resource.MustParse("4"),
+					corev1.ResourcePods: resource.MustParse("10"),
+				}},
+			}
+			if _, err := fakeClient.CoreV1().Nodes().Create(ctx, node, metav1.CreateOptions{}); err != nil {
+				t.Fatalf("failed to create the node: %v", err)
+			}
+			unplaceable := testPod("pod-1")
+			unplaceable.Spec.NodeSelector = map[string]string{"no-such-label": "x"}
+			if _, err := fakeClient.CoreV1().Pods("default").Create(ctx, unplaceable, metav1.CreateOptions{}); err != nil {
+				t.Fatalf("failed to create the pod: %v", err)
+			}
+			if err := m.WaitForScheduler(ctx); err != nil {
+				t.Fatalf("WaitForScheduler: %v", err)
+			}
+
+			if err := m.RejectUnscheduled(ctx); err != nil {
+				t.Fatalf("RejectUnscheduled: %v", err)
+			}
+
+			if got := fakeClient.Actions(); len(got) != 0 {
+				t.Errorf("the fake API server kept %d recorded actions after RejectUnscheduled, first: %v", len(got), got[0])
+			}
+			if pods, err := fakeClient.CoreV1().Pods("").List(ctx, metav1.ListOptions{}); err != nil || len(pods.Items) != 0 {
+				t.Errorf("the unplaced pod is still in the fake API server: %v (err %v)", pods, err)
+			}
+		})
+	}
+}
