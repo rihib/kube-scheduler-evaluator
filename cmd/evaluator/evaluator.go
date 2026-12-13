@@ -70,6 +70,9 @@ func New(
 			if _, ok := s.SchedulerSpec().(definition.CustomSchedulerSpec); ok {
 				return nil, fmt.Errorf("evaluator.New: %w", ErrCustomSchedulerInExternalMode)
 			}
+			if s.UnschedulablePolicy() == definition.RejectUnschedulable {
+				return nil, fmt.Errorf("evaluator.New: %w", ErrRejectInExternalMode)
+			}
 		}
 	}
 	metricManager, err := metric.NewManager(c)
