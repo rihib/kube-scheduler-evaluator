@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func runWithPolicy(
@@ -141,5 +144,64 @@ func TestNew_RefusesToRejectUnschedulablePodsInExternalMode(t *testing.T) {
 	)
 	if !errors.Is(err, ErrRejectInExternalMode) {
 		t.Errorf("evaluator.New returned (%v, %v), want an error matching ErrRejectInExternalMode", eval, err)
+	}
+}
+
+func TestRun_RejectUnschedulable_RejectsAPodThatArrivesLaterAndCannotBePlaced(t *testing.T) {
+	lines := runWithPolicy(t, definition.RejectUnschedulable, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("2", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("early", "1", 0, time.Hour), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("late", "4", 0, time.Hour), 5*time.Second)
+	})
+
+	rejects := findTransitions(lines, "reject", "")
+	if len(rejects) != 1 {
+		t.Fatalf("got %d reject lines, want 1: %v", len(rejects), rejects)
+	}
+	instance, _ := rejects[0]["component_id"].(string)
+	created := findTransitions(lines, "create_task", instance)
+	if len(created) == 0 {
+		t.Fatalf("no create_task line for the rejected instance %s", instance)
+	}
+	early := findTransitions(lines, "create_task", "")[0]
+	if early["component_id"] == instance {
+		t.Errorf("the rejected instance %s is the one that arrived at 0 seconds and fits", instance)
+	}
+	if rejects[0]["time"] != created[0]["time"] || rejects[0]["time"] == early["time"] {
+		t.Errorf("reject time = %v, want the arrival time of the late Pod %v (the early one arrived at %v)", rejects[0]["time"], created[0]["time"], early["time"])
+	}
+}
+
+func TestRun_RejectUnschedulable_RemovesAPodWithoutAnOwnerAndRecordsNothingAboutIt(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "orphan",
+			Namespace: "default",
+			Annotations: map[string]string{
+				definition.ExecutionDurationAnnotationKey(testUserID): time.Hour.String(),
+			},
+		},
+		Spec: corev1.PodSpec{
+			SchedulerName: "default-scheduler",
+			Containers: []corev1.Container{{
+				Name:  "c",
+				Image: "example.com/image:1.0",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
+				},
+			}},
+		},
+	}
+	pod.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Pod"))
+
+	lines := runWithPolicy(t, definition.RejectUnschedulable, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("2", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, pod, 0)
+	})
+
+	for _, op := range []string{"create_task", "reject", "delete", "recreate"} {
+		if got := len(findTransitions(lines, op, "")); got != 0 {
+			t.Errorf("got %d %s lines, want none: a Pod without an owner is not part of the record", got, op)
+		}
 	}
 }
