@@ -56,3 +56,28 @@ func TestRejectUnscheduled_doesNotWarnThatTheRejectedPodHadNoScheduledAt(t *test
 		t.Errorf("rejecting an unplaced pod logged a warning about scheduledAtMap: %s", logs.String())
 	}
 }
+
+func TestRejectUnscheduled_returnsOnceTheInformerNoLongerShowsTheRejectedPod(t *testing.T) {
+	specs := map[string]definition.SchedulerSpec{
+		"kube-scheduler の道": definition.KubeSchedulerSpec{},
+		"カスタムスケジューラの道":      definition.CustomSchedulerSpec{New: func() (definition.Scheduler, error) { return noDecisionScheduler{}, nil }},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			m, fakeClient := newTestRunningManager(t, spec)
+			ctx := settleWithAnUnplaceablePod(t, m, fakeClient)
+
+			if err := m.RejectUnscheduled(ctx); err != nil {
+				t.Fatalf("RejectUnscheduled: %v", err)
+			}
+
+			pods, err := m.ListPodsByPhase(corev1.PodPending)
+			if err != nil {
+				t.Fatalf("ListPodsByPhase: %v", err)
+			}
+			if len(pods) != 0 {
+				t.Fatalf("the informer still shows %d pending pod(s) right after RejectUnscheduled returned", len(pods))
+			}
+		})
+	}
+}
