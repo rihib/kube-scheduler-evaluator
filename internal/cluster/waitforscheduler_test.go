@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,9 +11,11 @@ import (
 	"github.com/pfnet/kube-scheduler-evaluator/internal/metric"
 	"github.com/pfnet/kube-scheduler-evaluator/internal/record"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 )
 
@@ -152,5 +155,57 @@ func TestRejectUnscheduled_discardsTheActionsTheFakeAPIServerRecorded(t *testing
 				t.Errorf("the unplaced pod is still in the fake API server: %v (err %v)", pods, err)
 			}
 		})
+	}
+}
+
+func TestWaitForScheduler_createsTheMissingPodOfAReplicaSetAmongManyInTimeThatDoesNotGrowWithTheirSquare(t *testing.T) {
+	const replicaSets = 10000
+	m, fakeClient := newTestRunningManager(t, definition.CustomSchedulerSpec{New: func() (definition.Scheduler, error) { return noDecisionScheduler{}, nil }})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	replicas := int32(1)
+	var missing *appsv1.ReplicaSet
+	for i := range replicaSets {
+		name := fmt.Sprintf("rs-%05d", i)
+		rs := &appsv1.ReplicaSet{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "ReplicaSet"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID("uid-" + name)},
+			Spec: appsv1.ReplicaSetSpec{
+				Replicas: &replicas,
+				Template: corev1.PodTemplateSpec{Spec: testPod(name).Spec},
+			},
+		}
+		if i%50 == 0 {
+			time.Sleep(2 * time.Millisecond)
+		}
+		if err := fakeClient.Tracker().Add(rs); err != nil {
+			t.Fatalf("failed to add the replicaset: %v", err)
+		}
+		if i == replicaSets-1 {
+			missing = rs
+			continue
+		}
+		pod := testPod(name + "-pod")
+		pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
+		if err := fakeClient.Tracker().Add(pod); err != nil {
+			t.Fatalf("failed to add the pod: %v", err)
+		}
+	}
+
+	start := time.Now()
+	if err := m.WaitForScheduler(ctx); err != nil {
+		t.Fatalf("WaitForScheduler: %v", err)
+	}
+	elapsed := time.Since(start)
+
+	pods, err := fakeClient.CoreV1().Pods("default").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("failed to list the pods: %v", err)
+	}
+	if len(pods.Items) != replicaSets {
+		t.Errorf("pods = %d, want %d (the replicaset %s had no pod and WaitForScheduler creates it)", len(pods.Items), replicaSets, missing.Name)
+	}
+	if elapsed > time.Second {
+		t.Errorf("WaitForScheduler took %v with %d replicasets and pods, want under 1s (the time of one pass over them, not of every replicaset over every pod)", elapsed, replicaSets)
 	}
 }
