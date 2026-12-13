@@ -18,6 +18,7 @@ import (
 	"github.com/pfnet/kube-scheduler-evaluator/internal/util"
 	"github.com/pfnet/kube-scheduler-evaluator/pkg/definition"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
@@ -628,6 +629,12 @@ func (m *manager) RejectUnscheduled(ctx context.Context) error {
 		p := &pods.Items[i]
 		if p.Spec.NodeName != "" {
 			continue
+		}
+		if owner := metav1.GetControllerOf(p); owner != nil && owner.Kind == "ReplicaSet" {
+			err := m.client.AppsV1().ReplicaSets(p.Namespace).Delete(ctx, owner.Name, metav1.DeleteOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("cluster.RejectUnscheduled: failed to delete replicaset %s/%s: %w", p.Namespace, owner.Name, err)
+			}
 		}
 		m.podRecorder.MarkRejection(util.ResourceKeyOf(p))
 		if err := m.client.CoreV1().Pods(p.Namespace).Delete(ctx, p.Name, metav1.DeleteOptions{}); err != nil {
