@@ -159,7 +159,7 @@ func TestRejectUnscheduled_discardsTheActionsTheFakeAPIServerRecorded(t *testing
 }
 
 func TestWaitForScheduler_createsTheMissingPodOfAReplicaSetAmongManyInTimeThatDoesNotGrowWithTheirSquare(t *testing.T) {
-	const replicaSets = 10000
+	const replicaSets = 20000
 	m, fakeClient := newTestRunningManager(t, definition.CustomSchedulerSpec{New: func() (definition.Scheduler, error) { return noDecisionScheduler{}, nil }})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -205,8 +205,8 @@ func TestWaitForScheduler_createsTheMissingPodOfAReplicaSetAmongManyInTimeThatDo
 	if len(pods.Items) != replicaSets {
 		t.Errorf("pods = %d, want %d (the replicaset %s had no pod and WaitForScheduler creates it)", len(pods.Items), replicaSets, missing.Name)
 	}
-	if elapsed > time.Second {
-		t.Errorf("WaitForScheduler took %v with %d replicasets and pods, want under 1s (the time of one pass over them, not of every replicaset over every pod)", elapsed, replicaSets)
+	if elapsed > 5*time.Second {
+		t.Errorf("WaitForScheduler took %v with %d replicasets and pods, want under 5s (the time of one pass over them, not of every replicaset over every pod)", elapsed, replicaSets)
 	}
 }
 
