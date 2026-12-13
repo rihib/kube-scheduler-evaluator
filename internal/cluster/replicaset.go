@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // deleteReplicaSetWithPods deletes the ReplicaSet that obj names, and then the Pods it
@@ -52,15 +53,15 @@ func (m *manager) syncReplicaSet(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, rs := range replicasets.Items {
-		var ownedPods []corev1.Pod
-		for _, pod := range pods.Items {
-			for _, owner := range pod.OwnerReferences {
-				if owner.UID == rs.UID {
-					ownedPods = append(ownedPods, pod)
-				}
-			}
+	podsByOwner := make(map[types.UID][]*corev1.Pod)
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		for _, owner := range pod.OwnerReferences {
+			podsByOwner[owner.UID] = append(podsByOwner[owner.UID], pod)
 		}
+	}
+	for _, rs := range replicasets.Items {
+		ownedPods := podsByOwner[rs.UID]
 		diff := int(*rs.Spec.Replicas) - len(ownedPods)
 		if diff > 0 {
 			for range diff {
