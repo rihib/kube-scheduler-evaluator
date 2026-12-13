@@ -407,13 +407,16 @@ func (m *manager) WaitForScheduler(ctx context.Context) error {
 	if err := m.waitForInternalScheduler(ctx); err != nil {
 		return err
 	}
-	return m.discardRecordedActions("cluster.WaitForScheduler")
+	if err := m.discardRecordedActions(); err != nil {
+		return fmt.Errorf("cluster.WaitForScheduler: %w", err)
+	}
+	return nil
 }
 
-func (m *manager) discardRecordedActions(caller string) error {
+func (m *manager) discardRecordedActions() error {
 	fakeClient, ok := m.client.(*fakeclientset.Clientset)
 	if !ok {
-		return fmt.Errorf("%s: the internal-mode client is %T, want *fake.Clientset", caller, m.client)
+		return fmt.Errorf("the internal-mode client is %T, want *fake.Clientset", m.client)
 	}
 	fakeClient.ClearActions()
 	return nil
@@ -658,7 +661,10 @@ func (m *manager) RejectUnscheduled(ctx context.Context) error {
 			return fmt.Errorf("cluster.RejectUnscheduled: %w", err)
 		}
 	}
-	return m.discardRecordedActions("cluster.RejectUnscheduled")
+	if err := m.discardRecordedActions(); err != nil {
+		return fmt.Errorf("cluster.RejectUnscheduled: %w", err)
+	}
+	return nil
 }
 
 func (m *manager) IsAnyScheduledAtRemaining(ctx context.Context) bool {
