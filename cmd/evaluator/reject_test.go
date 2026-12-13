@@ -73,3 +73,21 @@ func TestRun_RejectUnschedulable_RecordsThePodThatNoNodeCanHoldAsRejected(t *tes
 		t.Errorf("got %d delete lines, want none: rejecting is not deleting", got)
 	}
 }
+
+func TestRun_RejectUnschedulable_DoesNotPlaceTheRejectedPodWhenANodeFreesUp(t *testing.T) {
+	lines := runWithPolicy(t, definition.RejectUnschedulable, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("2", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("first", "2", 0, 10*time.Second), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("second", "2", 0, time.Hour), 0)
+	})
+
+	if got := len(findTransitions(lines, "reject", "")); got != 1 {
+		t.Errorf("got %d reject lines, want 1", got)
+	}
+	if got := len(findTransitions(lines, "recreate", "")); got != 0 {
+		t.Errorf("got %d recreate lines, want none: the rejected task must not be created again", got)
+	}
+	if got := len(findTransitions(lines, "assign_node", "")); got != 2 {
+		t.Errorf("got %d assign_node lines, want 2 (only the Pod that fit: its node and its allocation)", got)
+	}
+}
