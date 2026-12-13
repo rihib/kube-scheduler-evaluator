@@ -145,11 +145,11 @@ func TestRejectUnscheduled_discardsTheActionsTheFakeAPIServerRecorded(t *testing
 				t.Fatalf("RejectUnscheduled: %v", err)
 			}
 
-			if pods, err := fakeClient.CoreV1().Pods("").List(ctx, metav1.ListOptions{}); err != nil || len(pods.Items) != 0 {
-				t.Fatalf("the unplaced pod is still in the fake API server: %v (err %v)", pods, err)
-			}
 			if got := fakeClient.Actions(); len(got) != 0 {
 				t.Errorf("the fake API server kept %d recorded actions after RejectUnscheduled, first: %v", len(got), got[0])
+			}
+			if pods, err := fakeClient.CoreV1().Pods("").List(ctx, metav1.ListOptions{}); err != nil || len(pods.Items) != 0 {
+				t.Errorf("the unplaced pod is still in the fake API server: %v (err %v)", pods, err)
 			}
 		})
 	}
