@@ -377,7 +377,8 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	// Read scheduledAt before deleting it from the map: a real completion needs it below
 	// as the CompletedPod's StartedAt.
 	scheduledAt, hadScheduledAt := r.scheduledAtMap.get(key)
-	if exist := r.scheduledAtMap.delete(key); !exist {
+	rejected := r.consumeRejectionMark(key)
+	if exist := r.scheduledAtMap.delete(key); !exist && !rejected {
 		slog.WarnContext(ctx, "pod.Recorder.PodDeleted: pod not found in scheduledAtMap", "pod", key)
 	}
 	r.mu.Lock()
@@ -392,7 +393,7 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	if r.recordManager != nil {
 		if ownerRef := metav1.GetControllerOf(pod); ownerRef != nil {
 			taskID, instanceID := string(ownerRef.UID), string(pod.UID)
-			if r.consumeRejectionMark(key) {
+			if rejected {
 				r.recordManager.Reject(taskID, instanceID)
 			} else if r.consumeCompletionMark(key) {
 				r.recordManager.Complete(taskID, instanceID)
