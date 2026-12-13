@@ -91,3 +91,40 @@ func TestRun_RejectUnschedulable_DoesNotPlaceTheRejectedPodWhenANodeFreesUp(t *t
 		t.Errorf("got %d assign_node lines, want 2 (only the Pod that fit: its node and its allocation)", got)
 	}
 }
+
+func TestRun_RejectUnschedulable_RejectsEachPodThatNoNodeCanHold(t *testing.T) {
+	lines := runWithPolicy(t, definition.RejectUnschedulable, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("2", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("big-a", "4", 0, time.Hour), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("big-b", "8", 0, time.Hour), 0)
+	})
+
+	rejects := findTransitions(lines, "reject", "")
+	if len(rejects) != 2 {
+		t.Fatalf("got %d reject lines, want 2: %v", len(rejects), rejects)
+	}
+	if rejects[0]["task_id"] == rejects[1]["task_id"] || rejects[0]["component_id"] == rejects[1]["component_id"] {
+		t.Errorf("the two reject lines name the same task or instance: %v", rejects)
+	}
+}
+
+func TestRun_RejectUnschedulable_RejectsWhatACustomSchedulerLeavesUnplaced(t *testing.T) {
+	w := &fakeRecordWriter{}
+	scenario := WithScenario("test", 1, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("2", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("fits", "1", 0, time.Second), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("toobig", "4", 0, time.Hour), 0)
+	}, testIdentity(), definition.CustomSchedulerSpec{New: newFirstFitScheduler},
+		definition.WithUnschedulablePolicy(definition.RejectUnschedulable))
+	if code := runScenarioExitCode(t, w, scenario); code != 0 {
+		t.Fatalf("evaluator.Run: exit code %d", code)
+	}
+	lines := w.linesCopy()
+
+	if got := len(findTransitions(lines, "reject", "")); got != 1 {
+		t.Errorf("got %d reject lines, want 1", got)
+	}
+	if got := len(findTransitions(lines, "complete", "")); got != 1 {
+		t.Errorf("got %d complete lines, want 1 (the Pod that fit)", got)
+	}
+}
