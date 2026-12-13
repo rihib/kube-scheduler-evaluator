@@ -407,9 +407,13 @@ func (m *manager) WaitForScheduler(ctx context.Context) error {
 	if err := m.waitForInternalScheduler(ctx); err != nil {
 		return err
 	}
+	return m.discardRecordedActions("cluster.WaitForScheduler")
+}
+
+func (m *manager) discardRecordedActions(caller string) error {
 	fakeClient, ok := m.client.(*fakeclientset.Clientset)
 	if !ok {
-		return fmt.Errorf("cluster.WaitForScheduler: the internal-mode client is %T, want *fake.Clientset", m.client)
+		return fmt.Errorf("%s: the internal-mode client is %T, want *fake.Clientset", caller, m.client)
 	}
 	fakeClient.ClearActions()
 	return nil
@@ -641,7 +645,7 @@ func (m *manager) RejectUnscheduled(ctx context.Context) error {
 			return fmt.Errorf("cluster.RejectUnscheduled: failed to delete pod %s: %w", util.ResourceKeyOf(p), err)
 		}
 	}
-	return nil
+	return m.discardRecordedActions("cluster.RejectUnscheduled")
 }
 
 func (m *manager) IsAnyScheduledAtRemaining(ctx context.Context) bool {
