@@ -629,11 +629,13 @@ func (m *manager) RejectUnscheduled(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("cluster.RejectUnscheduled: failed to list pods: %w", err)
 	}
+	rejected := false
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		if p.Spec.NodeName != "" {
 			continue
 		}
+		rejected = true
 		if owner := metav1.GetControllerOf(p); owner != nil && owner.Kind == "ReplicaSet" {
 			err := m.client.AppsV1().ReplicaSets(p.Namespace).Delete(ctx, owner.Name, metav1.DeleteOptions{})
 			if err != nil && !apierrors.IsNotFound(err) {
@@ -643,6 +645,17 @@ func (m *manager) RejectUnscheduled(ctx context.Context) error {
 		m.podRecorder.MarkRejection(util.ResourceKeyOf(p))
 		if err := m.client.CoreV1().Pods(p.Namespace).Delete(ctx, p.Name, metav1.DeleteOptions{}); err != nil {
 			return fmt.Errorf("cluster.RejectUnscheduled: failed to delete pod %s: %w", util.ResourceKeyOf(p), err)
+		}
+	}
+	if rejected {
+		waitCtx, cancel := context.WithTimeout(ctx, consts.DefaultTimeout)
+		defer cancel()
+		remaining, err := m.client.CoreV1().Pods("").List(waitCtx, metav1.ListOptions{})
+		if err != nil {
+			return fmt.Errorf("cluster.RejectUnscheduled: failed to list pods: %w", err)
+		}
+		if err := m.waitForInformerCaughtUp(waitCtx, remaining.Items); err != nil {
+			return fmt.Errorf("cluster.RejectUnscheduled: %w", err)
 		}
 	}
 	return m.discardRecordedActions("cluster.RejectUnscheduled")
