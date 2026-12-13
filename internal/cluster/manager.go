@@ -42,6 +42,7 @@ type Manager interface {
 	LengthOfPodsWithDeletedOwner() int
 	IsAnyPodsRemaining() (bool, error)
 	IsAnyScheduledAtRemaining(context.Context) bool
+	RejectUnscheduled(context.Context) error
 }
 
 func NewManager(
@@ -613,6 +614,27 @@ func (m *manager) IsAnyPodsRemaining() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func (m *manager) RejectUnscheduled(ctx context.Context) error {
+	if m.consts.IsExternalMode() {
+		return fmt.Errorf("cluster.RejectUnscheduled: rejecting is not supported in external execution mode")
+	}
+	pods, err := m.client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("cluster.RejectUnscheduled: failed to list pods: %w", err)
+	}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Spec.NodeName != "" {
+			continue
+		}
+		m.podRecorder.MarkRejection(util.ResourceKeyOf(p))
+		if err := m.client.CoreV1().Pods(p.Namespace).Delete(ctx, p.Name, metav1.DeleteOptions{}); err != nil {
+			return fmt.Errorf("cluster.RejectUnscheduled: failed to delete pod %s: %w", util.ResourceKeyOf(p), err)
+		}
+	}
+	return nil
 }
 
 func (m *manager) IsAnyScheduledAtRemaining(ctx context.Context) bool {

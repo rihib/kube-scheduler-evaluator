@@ -53,7 +53,7 @@ const (
 // WithUnschedulablePolicy sets what the Scenario's runs do with a Pod no node can hold.
 // A Scenario that sets none keeps such a Pod waiting (WaitUnschedulable).
 func WithUnschedulablePolicy(policy UnschedulablePolicy) ScenarioOption {
-	return func(s *scenario) {}
+	return func(s *scenario) { s.unschedulablePolicy = policy }
 }
 
 // NewScenario creates a new Scenario instance. schedulerSpec names the scheduler that
@@ -92,6 +92,8 @@ type scenario struct {
 	schedulerSpec SchedulerSpec
 	runIdentity   RunIdentity
 	adapters      []Adapter
+
+	unschedulablePolicy UnschedulablePolicy
 }
 
 func (s *scenario) ScenarioID() string {
@@ -122,7 +124,7 @@ func (s *scenario) RunIdentity() RunIdentity {
 }
 
 func (s *scenario) UnschedulablePolicy() UnschedulablePolicy {
-	return WaitUnschedulable
+	return s.unschedulablePolicy
 }
 
 func (s *scenario) Adapters() []Adapter {

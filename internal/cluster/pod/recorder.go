@@ -46,6 +46,7 @@ type Recorder struct {
 	tasksCreated       map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
 	jobIDs             map[string]string         // taskID (ReplicaSet UID) -> job_id, of the ReplicaSets the fake API server has stored
 	completionMarked   map[string]struct{}       // pod keys whose next deletion is a "complete", not a "delete"
+	rejectionMarked    map[string]struct{}       // pod keys whose next deletion is a "reject", not a "delete"
 	firstErr           error                     // the first error held while recording (a bound Pod's allocation, a request detail, a completion), if any
 	nodes              map[string]nodeKeys       // the adapter keys of each registered node
 	heldAllocations    map[string]heldAllocation // pod key -> the allocation the Pod holds on its node, until it is deleted
@@ -81,6 +82,7 @@ func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager re
 		tasksCreated:       make(map[string]struct{}),
 		jobIDs:             make(map[string]string),
 		completionMarked:   make(map[string]struct{}),
+		rejectionMarked:    make(map[string]struct{}),
 		collectCompletions: collectCompletions,
 	}
 }
@@ -98,6 +100,20 @@ func (r *Recorder) consumeCompletionMark(key *util.ResourceKey) bool {
 	defer r.mu.Unlock()
 	_, marked := r.completionMarked[key.String()]
 	delete(r.completionMarked, key.String())
+	return marked
+}
+
+func (r *Recorder) MarkRejection(key *util.ResourceKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rejectionMarked[key.String()] = struct{}{}
+}
+
+func (r *Recorder) consumeRejectionMark(key *util.ResourceKey) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, marked := r.rejectionMarked[key.String()]
+	delete(r.rejectionMarked, key.String())
 	return marked
 }
 
@@ -376,7 +392,9 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	if r.recordManager != nil {
 		if ownerRef := metav1.GetControllerOf(pod); ownerRef != nil {
 			taskID, instanceID := string(ownerRef.UID), string(pod.UID)
-			if r.consumeCompletionMark(key) {
+			if r.consumeRejectionMark(key) {
+				r.recordManager.Reject(taskID, instanceID)
+			} else if r.consumeCompletionMark(key) {
 				r.recordManager.Complete(taskID, instanceID)
 				// Only a CustomSchedulerSpec run's Scheduler ever reads
 				// ClusterState.Completed, so a kube-scheduler run does not pay for
