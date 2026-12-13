@@ -31,7 +31,7 @@ import (
 //
 // A Recorder is created fresh for each run, together with the fake API server its
 // reactors are registered on (cluster.manager.resetFakeCluster), so that state such as
-// tasksCreated and completionMarked does not leak from one run into the next.
+// tasksCreated and deletionKinds does not leak from one run into the next.
 type Recorder struct {
 	consts         consts.Consts
 	metricManager  metric.Manager
@@ -45,8 +45,7 @@ type Recorder struct {
 	nextOrder          uint64
 	tasksCreated       map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
 	jobIDs             map[string]string         // taskID (ReplicaSet UID) -> job_id, of the ReplicaSets the fake API server has stored
-	completionMarked   map[string]struct{}       // pod keys whose next deletion is a "complete", not a "delete"
-	rejectionMarked    map[string]struct{}       // pod keys whose next deletion is a "reject", not a "delete"
+	deletionKinds      map[string]deletionKind   // pod keys whose next deletion is a "complete" or a "reject", not a "delete"
 	firstErr           error                     // the first error held while recording (a bound Pod's allocation, a request detail, a completion), if any
 	nodes              map[string]nodeKeys       // the adapter keys of each registered node
 	heldAllocations    map[string]heldAllocation // pod key -> the allocation the Pod holds on its node, until it is deleted
@@ -81,40 +80,41 @@ func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager re
 		creationOrder:      make(map[string]uint64),
 		tasksCreated:       make(map[string]struct{}),
 		jobIDs:             make(map[string]string),
-		completionMarked:   make(map[string]struct{}),
-		rejectionMarked:    make(map[string]struct{}),
+		deletionKinds:      make(map[string]deletionKind),
 		collectCompletions: collectCompletions,
 	}
 }
 
+type deletionKind int
+
+const (
+	deletionPlain deletionKind = iota
+	deletionComplete
+	deletionReject
+)
+
 // MarkCompletion marks that the next deletion of the Pod identified by key is a
 // "complete" (research.md section 11.5), not a "delete". PodDeleted consumes the mark.
 func (r *Recorder) MarkCompletion(key *util.ResourceKey) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.completionMarked[key.String()] = struct{}{}
-}
-
-func (r *Recorder) consumeCompletionMark(key *util.ResourceKey) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	_, marked := r.completionMarked[key.String()]
-	delete(r.completionMarked, key.String())
-	return marked
+	r.markDeletion(key, deletionComplete)
 }
 
 func (r *Recorder) MarkRejection(key *util.ResourceKey) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.rejectionMarked[key.String()] = struct{}{}
+	r.markDeletion(key, deletionReject)
 }
 
-func (r *Recorder) consumeRejectionMark(key *util.ResourceKey) bool {
+func (r *Recorder) markDeletion(key *util.ResourceKey, kind deletionKind) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, marked := r.rejectionMarked[key.String()]
-	delete(r.rejectionMarked, key.String())
-	return marked
+	r.deletionKinds[key.String()] = kind
+}
+
+func (r *Recorder) consumeDeletionKind(key *util.ResourceKey) deletionKind {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kind := r.deletionKinds[key.String()]
+	delete(r.deletionKinds, key.String())
+	return kind
 }
 
 // setRunContext sets the context whose log attributes (scenario and iteration) the records carry.
@@ -377,8 +377,8 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	// Read scheduledAt before deleting it from the map: a real completion needs it below
 	// as the CompletedPod's StartedAt.
 	scheduledAt, hadScheduledAt := r.scheduledAtMap.get(key)
-	rejected := r.consumeRejectionMark(key)
-	if exist := r.scheduledAtMap.delete(key); !exist && !rejected {
+	kind := r.consumeDeletionKind(key)
+	if exist := r.scheduledAtMap.delete(key); !exist && kind != deletionReject {
 		slog.WarnContext(ctx, "pod.Recorder.PodDeleted: pod not found in scheduledAtMap", "pod", key)
 	}
 	r.mu.Lock()
@@ -393,9 +393,10 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	if r.recordManager != nil {
 		if ownerRef := metav1.GetControllerOf(pod); ownerRef != nil {
 			taskID, instanceID := string(ownerRef.UID), string(pod.UID)
-			if rejected {
+			switch kind {
+			case deletionReject:
 				r.recordManager.Reject(taskID, instanceID)
-			} else if r.consumeCompletionMark(key) {
+			case deletionComplete:
 				r.recordManager.Complete(taskID, instanceID)
 				// Only a CustomSchedulerSpec run's Scheduler ever reads
 				// ClusterState.Completed, so a kube-scheduler run does not pay for
@@ -403,7 +404,7 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 				if r.collectCompletions {
 					r.recordCompletion(pod, scheduledAt, hadScheduledAt, virtualDeletedAt, ctx)
 				}
-			} else {
+			default:
 				r.recordManager.Delete(taskID, instanceID)
 			}
 		}

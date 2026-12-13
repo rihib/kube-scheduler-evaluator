@@ -96,7 +96,7 @@ func NewManager(
 // record: the record would then miss part of "すべての mutable state の値" at the
 // start of the observation period, or the run would fail outright on a
 // Node whose name the scenario fixes. Creating the Pod recorder with it also clears
-// tasksCreated and completionMarked, which otherwise kept growing for the life of the
+// tasksCreated and deletionKinds, which otherwise kept growing for the life of the
 // evaluator and could carry a stale completion mark into the next run.
 //
 // collectCompletions tells the Pod recorder whether to build up ClusterState.Completed,
