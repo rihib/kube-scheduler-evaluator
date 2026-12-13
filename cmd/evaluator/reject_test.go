@@ -22,6 +22,17 @@ func runWithPolicy(
 	return w.linesCopy()
 }
 
+func taskIDOfCreated(t *testing.T, lines []map[string]any, componentID string) string {
+	t.Helper()
+	for _, l := range findTransitions(lines, "create_task", componentID) {
+		if id, _ := l["task_id"].(string); id != "" {
+			return id
+		}
+	}
+	t.Fatalf("no create_task line for instance %s", componentID)
+	return ""
+}
+
 func TestRun_WaitUnschedulable_PlacesAPodThatDidNotFitOnceANodeFreesUp(t *testing.T) {
 	lines := runWithPolicy(t, definition.WaitUnschedulable, func(ch chan<- definition.Event) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("2", "8Gi"), 0)
@@ -37,5 +48,28 @@ func TestRun_WaitUnschedulable_PlacesAPodThatDidNotFitOnceANodeFreesUp(t *testin
 	}
 	if got := len(findTransitions(lines, "complete", "")); got != 2 {
 		t.Errorf("got %d complete lines, want 2", got)
+	}
+}
+
+func TestRun_RejectUnschedulable_RecordsThePodThatNoNodeCanHoldAsRejected(t *testing.T) {
+	lines := runWithPolicy(t, definition.RejectUnschedulable, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("2", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("toobig", "4", 0, time.Hour), 0)
+	})
+
+	rejects := findTransitions(lines, "reject", "")
+	if len(rejects) != 1 {
+		t.Fatalf("got %d reject lines, want 1: %v", len(rejects), rejects)
+	}
+	r := rejects[0]
+	if r["state"] != "instance_status" || r["before"] != "pending" || r["after"] != "rejected" {
+		t.Errorf("reject line = %v, want instance_status pending -> rejected", r)
+	}
+	instance, _ := r["component_id"].(string)
+	if want := taskIDOfCreated(t, lines, instance); r["task_id"] != want {
+		t.Errorf("reject line task_id = %v, want %v, the task of the instance created", r["task_id"], want)
+	}
+	if got := len(findTransitions(lines, "delete", "")); got != 0 {
+		t.Errorf("got %d delete lines, want none: rejecting is not deleting", got)
 	}
 }
