@@ -268,3 +268,59 @@ func TestRun_WritesTheDeletionOfAServiceThatTheScenarioDeletes(t *testing.T) {
 		t.Errorf("complete records = %v, want none", got)
 	}
 }
+
+func TestRun_RejectsAPodNoNodeCanHoldInTheWrittenRecord(t *testing.T) {
+	dir := t.TempDir()
+	cfg := WithConfig(
+		testUserID, "", "", "", false, slog.LevelError,
+		WithRecordOutputDir(dir),
+	)
+	eval, err := New(
+		cfg,
+		WithMetricStores(),
+		WithScenario("integration", 1, func(ch chan<- definition.Event) {
+			ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+			ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("fits", "1", 0, time.Second), 0)
+			ch <- definition.NewEvent(definition.EventTypeCreate, testReplicaSet("toobig", "8", 0, time.Hour), 0)
+		}, testIdentity(), definition.KubeSchedulerSpec{},
+			definition.WithUnschedulablePolicy(definition.RejectUnschedulable)),
+	)
+	if err != nil {
+		t.Fatalf("evaluator.New: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if code := eval.Run(ctx); code != 0 {
+		t.Fatalf("evaluator.Run: exit code %d", code)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("want exactly one record file, got %v (err %v)", entries, err)
+	}
+	f, err := os.Open(filepath.Join(dir, entries[0].Name()))
+	if err != nil {
+		t.Fatalf("failed to open record file: %v", err)
+	}
+	defer f.Close()
+	var lines []map[string]any
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		var line map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
+			t.Fatalf("line %d is not valid JSON: %v", len(lines)+1, err)
+		}
+		lines = append(lines, line)
+	}
+
+	rejects := findTransitions(lines, "reject", "")
+	if len(rejects) != 1 {
+		t.Fatalf("got %d reject lines, want 1: %v", len(rejects), rejects)
+	}
+	if rejects[0]["state"] != "instance_status" || rejects[0]["before"] != "pending" || rejects[0]["after"] != "rejected" {
+		t.Errorf("reject line = %v, want instance_status pending -> rejected", rejects[0])
+	}
+	if got := len(findTransitions(lines, "complete", "")); got != 1 {
+		t.Errorf("got %d complete lines, want 1 (the Pod that fit)", got)
+	}
+}

@@ -31,6 +31,10 @@ type Evaluator interface {
 // result.
 var ErrCustomSchedulerInExternalMode = errors.New("a CustomSchedulerSpec cannot run in external execution mode")
 
+// ErrRejectInExternalMode is returned by New when a Scenario asks to reject the Pods no
+// node can hold (definition.RejectUnschedulable) in external execution mode.
+var ErrRejectInExternalMode = errors.New("rejecting unschedulable Pods is not supported in external execution mode")
+
 // New creates a new Evaluator instance.
 func New(
 	config config,
@@ -65,6 +69,9 @@ func New(
 		for _, s := range scenarios {
 			if _, ok := s.SchedulerSpec().(definition.CustomSchedulerSpec); ok {
 				return nil, fmt.Errorf("evaluator.New: %w", ErrCustomSchedulerInExternalMode)
+			}
+			if s.UnschedulablePolicy() == definition.RejectUnschedulable {
+				return nil, fmt.Errorf("evaluator.New: %w", ErrRejectInExternalMode)
 			}
 		}
 	}
