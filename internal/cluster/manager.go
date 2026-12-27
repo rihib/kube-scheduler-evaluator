@@ -461,7 +461,9 @@ func (m *manager) waitForInternalScheduler(ctx context.Context) error {
 //   - No event handler of the scheduler is running, and none has returned while the state above was being read.
 //
 // The last condition covers a handler that has updated the cache but not yet moved Pods in the queue.
-// The state of the API server is read first. The state of the scheduler only moves toward the API server,
+// A scheduler that is still scheduling Pods is reported without listing the API server, because a list copies
+// every Pod while it holds the API server's lock, and the scheduler has to wait for that lock.
+// Otherwise the state of the API server is read first. The state of the scheduler only moves toward the API server,
 // so any change in the API server or the scheduler during the check shows up as a difference.
 func (m *manager) schedulerStateOf(ctx context.Context) (string, error) {
 	tracker := m.handlerTracker
@@ -470,6 +472,12 @@ func (m *manager) schedulerStateOf(ctx context.Context) (string, error) {
 		return fmt.Sprintf("%d event handlers running", running), nil
 	}
 	finishedBefore := tracker.finished.Load()
+	if active := len(sched.SchedulingQueue.PodsInActiveQ()); active > 0 {
+		return fmt.Sprintf("%d pods in activeQ", active), nil
+	}
+	if inFlight := len(sched.SchedulingQueue.InFlightPods()); inFlight > 0 {
+		return fmt.Sprintf("%d pods being scheduled", inFlight), nil
+	}
 
 	podList, err := m.client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
 	if err != nil {
