@@ -3,6 +3,7 @@ package evaluator
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"testing"
 	"time"
 
@@ -112,6 +113,12 @@ func TestRun_APodWithExecutionDurationStillCompletesBesideAServiceThatKeepsRunni
 	}
 }
 
+func namedReplicaSet(name string) *appsv1.ReplicaSet {
+	rs := testReplicaSet(name, "1", 0, time.Second)
+	rs.GenerateName, rs.Name = "", name
+	return rs
+}
+
 func ownedBy(rs *appsv1.ReplicaSet, owner types.UID) *appsv1.ReplicaSet {
 	rs.OwnerReferences = []metav1.OwnerReference{{
 		APIVersion: "batch/v1",
@@ -144,8 +151,8 @@ func TestRun_ReplicaSetsOfTheSameOwnerShareAJobID(t *testing.T) {
 		taskIDs = append(taskIDs, c["task_id"])
 	}
 	for i, id := range jobIDs {
-		if id != "owner-uid" {
-			t.Errorf("job_id of task %d = %v, want the owner's uid owner-uid", i, id)
+		if id != "default/owner-owner-uid" {
+			t.Errorf("job_id of task %d = %v, want the namespace and the owner's name default/owner-owner-uid", i, id)
 		}
 	}
 	if taskIDs[0] == taskIDs[1] {
@@ -153,10 +160,9 @@ func TestRun_ReplicaSetsOfTheSameOwnerShareAJobID(t *testing.T) {
 	}
 }
 
-// 持ち主の無い ReplicaSet は、その uid がジョブの id になる。シナリオが付けた uid は保たれる。
+// 持ち主の無い ReplicaSet は、その namespace と名前がジョブの id になる。
 func TestRun_AReplicaSetWithoutAnOwnerIsItsOwnJob(t *testing.T) {
-	rs := testReplicaSet("alone", "1", 0, time.Second)
-	rs.UID = "scenario-chosen-uid"
+	rs := namedReplicaSet("alone")
 	lines := runEvaluator(t, func(ch chan<- definition.Event) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
 		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
@@ -167,16 +173,15 @@ func TestRun_AReplicaSetWithoutAnOwnerIsItsOwnJob(t *testing.T) {
 		t.Fatalf("create_task records = %v, want 1", creates)
 	}
 	imm, _ := creates[0]["task_immutable"].(map[string]any)
-	if imm["job_id"] != "scenario-chosen-uid" || creates[0]["task_id"] != "scenario-chosen-uid" {
-		t.Errorf("job_id = %v, task_id = %v, want both the ReplicaSet's uid scenario-chosen-uid", imm["job_id"], creates[0]["task_id"])
+	if imm["job_id"] != "default/alone" || creates[0]["task_id"] != "default/alone" {
+		t.Errorf("job_id = %v, task_id = %v, want both default/alone", imm["job_id"], creates[0]["task_id"])
 	}
 }
 
 // 持ち主が controller でない ownerReference しか持たない ReplicaSet は、持ち主のいない ReplicaSet として読む。
 func TestRun_AReplicaSetWhoseOwnerIsNotAControllerIsItsOwnJob(t *testing.T) {
-	rs := ownedBy(testReplicaSet("alone", "1", 0, time.Second), "owner-uid")
+	rs := ownedBy(namedReplicaSet("alone"), "owner-uid")
 	rs.OwnerReferences[0].Controller = ptr.To(false)
-	rs.UID = "own-uid"
 	lines := runEvaluator(t, func(ch chan<- definition.Event) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
 		ch <- definition.NewEvent(definition.EventTypeCreate, rs, 0)
@@ -186,8 +191,66 @@ func TestRun_AReplicaSetWhoseOwnerIsNotAControllerIsItsOwnJob(t *testing.T) {
 	if len(creates) != 1 {
 		t.Fatalf("create_task records = %v, want 1", creates)
 	}
-	if imm, _ := creates[0]["task_immutable"].(map[string]any); imm["job_id"] != "own-uid" {
-		t.Errorf("job_id = %v, want the ReplicaSet's own uid own-uid", imm["job_id"])
+	if imm, _ := creates[0]["task_immutable"].(map[string]any); imm["job_id"] != "default/alone" {
+		t.Errorf("job_id = %v, want the ReplicaSet's own default/alone", imm["job_id"])
+	}
+}
+
+// 名前の同じ持ち主でも、namespace が違えば別のジョブになる。持ち主の uid は見ない。
+func TestRun_OwnersOfTheSameNameInDifferentNamespacesAreDifferentJobs(t *testing.T) {
+	a, b := ownedBy(namedReplicaSet("worker"), "owner-uid"), ownedBy(namedReplicaSet("worker"), "owner-uid")
+	a.Namespace, b.Namespace = "team-a", "team-b"
+	lines := runEvaluator(t, func(ch chan<- definition.Event) {
+		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, a, 0)
+		ch <- definition.NewEvent(definition.EventTypeCreate, b, 0)
+	})
+
+	got := map[any]any{}
+	for _, c := range taskCreations(lines) {
+		imm, _ := c["task_immutable"].(map[string]any)
+		got[c["task_id"]] = imm["job_id"]
+	}
+	want := map[any]any{"team-a/worker": "team-a/owner-owner-uid", "team-b/worker": "team-b/owner-owner-uid"}
+	if !maps.Equal(got, want) {
+		t.Errorf("job_id by task_id = %v, want %v", got, want)
+	}
+}
+
+// 記録の id が別のタスクかジョブと重なる入力では、記録から 2 つを見分けられないので、run は失敗する。
+func TestRun_FailsWhenTwoTasksOrJobsWouldShareAnID(t *testing.T) {
+	ownedByOwner := func(name string, uid types.UID) *appsv1.ReplicaSet {
+		rs := ownedBy(namedReplicaSet(name), uid)
+		rs.OwnerReferences[0].Name = "owner"
+		return rs
+	}
+	tests := map[string][]definition.Event{
+		"a ReplicaSet reuses the name of a deleted one": {
+			definition.NewEvent(definition.EventTypeCreate, testServiceReplicaSet("again"), 0),
+			definition.NewEvent(definition.EventTypeDelete, testServiceReplicaSet("again"), 10*time.Second),
+			definition.NewEvent(definition.EventTypeCreate, testServiceReplicaSet("again"), 10*time.Second),
+		},
+		"two owners have the same name": {
+			definition.NewEvent(definition.EventTypeCreate, ownedByOwner("worker-a", "uid-1"), 0),
+			definition.NewEvent(definition.EventTypeCreate, ownedByOwner("worker-b", "uid-2"), 0),
+		},
+		"a ReplicaSet without an owner has the name of another's owner": {
+			definition.NewEvent(definition.EventTypeCreate, ownedByOwner("worker-a", "uid-1"), 0),
+			definition.NewEvent(definition.EventTypeCreate, namedReplicaSet("owner"), 0),
+		},
+	}
+	for name, events := range tests {
+		t.Run(name, func(t *testing.T) {
+			code := runEvaluatorExitCode(t, &fakeRecordWriter{}, 1, func(ch chan<- definition.Event) {
+				ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
+				for _, e := range events {
+					ch <- e
+				}
+			})
+			if code == 0 {
+				t.Errorf("evaluator.Run: exit code 0, want a failure")
+			}
+		})
 	}
 }
 
@@ -234,7 +297,6 @@ func TestRun_FailsWhenAPodWithExecutionDurationIsStillThereAtTheEnd(t *testing.T
 // ReplicaSet を消すと、その ReplicaSet の Pod だけが消え、同じ名前空間のほかのサービスは動き続ける。
 func TestRun_DeletingAReplicaSetDeletesOnlyItsOwnPods(t *testing.T) {
 	gone, kept := testServiceReplicaSet("gone"), testServiceReplicaSet("kept")
-	gone.UID, kept.UID = "uid-gone", "uid-kept"
 	lines := runEvaluator(t, func(ch chan<- definition.Event) {
 		ch <- definition.NewEvent(definition.EventTypeCreate, testNode("4", "8Gi"), 0)
 		ch <- definition.NewEvent(definition.EventTypeCreate, gone, 0)
@@ -247,8 +309,8 @@ func TestRun_DeletingAReplicaSetDeletesOnlyItsOwnPods(t *testing.T) {
 		t.Fatalf("no delete record in %v", lines)
 	}
 	for _, d := range deletes {
-		if d["task_id"] != "uid-gone" {
-			t.Errorf("delete record %v, want only the deleted ReplicaSet's task uid-gone", d)
+		if d["task_id"] != "default/gone" {
+			t.Errorf("delete record %v, want only the deleted ReplicaSet's task default/gone", d)
 		}
 	}
 }
