@@ -2,6 +2,7 @@ package pod
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	resourcehelper "k8s.io/component-helpers/resource"
 
 	"github.com/pfnet/kube-scheduler-evaluator/internal/resource"
@@ -43,15 +45,21 @@ type Recorder struct {
 	runCtx             context.Context // carries the log attributes of the current run
 	creationOrder      map[string]uint64
 	nextOrder          uint64
-	tasksCreated       map[string]struct{}       // taskID (owner UID) of tasks that already have a recorded instance
-	jobIDs             map[string]string         // taskID (ReplicaSet UID) -> job_id, of the ReplicaSets the fake API server has stored
+	tasksCreated       map[string]types.UID      // task_id -> the UID of the object it names, of tasks that already have a recorded instance
+	jobsCreated        map[string]types.UID      // job_id -> the UID of the object it names, of the jobs of those tasks
+	jobs               map[types.UID]job         // ReplicaSet UID -> its job, of the ReplicaSets the fake API server has stored
 	deletionKinds      map[string]deletionKind   // pod keys whose next deletion is a "complete" or a "reject", not a "delete"
-	firstErr           error                     // the first error held while recording (a bound Pod's allocation, a request detail, a completion), if any
+	firstErr           error                     // the first error held while recording (a bound Pod's allocation, an id that names two objects, a request detail, a completion), if any
 	nodes              map[string]nodeKeys       // the adapter keys of each registered node
 	heldAllocations    map[string]heldAllocation // pod key -> the allocation the Pod holds on its node, until it is deleted
 	nodeUsed           map[string]definition.Resources
 	collectCompletions bool                      // whether to build up completedPods (true only for a CustomSchedulerSpec run, cluster.manager.resetFakeCluster)
 	completedPods      []definition.CompletedPod // this run's completions so far, in completion order
+}
+
+type job struct {
+	id  string
+	uid types.UID
 }
 
 // nodeKeys is the adapter keys of one node, which the Recorder checks allocations against.
@@ -78,8 +86,9 @@ func NewRecorder(c consts.Consts, metricManager metric.Manager, recordManager re
 		nodeUsed:           make(map[string]definition.Resources),
 		runCtx:             context.Background(),
 		creationOrder:      make(map[string]uint64),
-		tasksCreated:       make(map[string]struct{}),
-		jobIDs:             make(map[string]string),
+		tasksCreated:       make(map[string]types.UID),
+		jobsCreated:        make(map[string]types.UID),
+		jobs:               make(map[types.UID]job),
 		deletionKinds:      make(map[string]deletionKind),
 		collectCompletions: collectCompletions,
 	}
@@ -136,13 +145,18 @@ func (r *Recorder) logContext() context.Context {
 // have to exist in the fake API server: only the owner reference is read. A ReplicaSet
 // that nothing controls is a job of its own.
 func (r *Recorder) ReplicaSetCreated(rs *appsv1.ReplicaSet) {
-	jobID := string(rs.UID)
+	j := job{id: recordID(rs.Namespace, rs.Name), uid: rs.UID}
 	if controller := metav1.GetControllerOf(rs); controller != nil {
-		jobID = string(controller.UID)
+		j = job{id: recordID(rs.Namespace, controller.Name), uid: controller.UID}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.jobIDs[string(rs.UID)] = jobID
+	r.jobs[rs.UID] = j
+}
+
+// recordID is the task_id or job_id of the object with this namespace and name.
+func recordID(namespace, name string) string {
+	return namespace + "/" + name
 }
 
 // PodCreated is called after the fake API server has stored a new Pod.
@@ -170,27 +184,43 @@ func (r *Recorder) recordTaskCreation(pod *corev1.Pod) {
 	if ownerRef == nil {
 		return
 	}
-	taskID := string(ownerRef.UID)
+	taskID := recordID(pod.Namespace, ownerRef.Name)
 	instanceID := string(pod.UID)
 
 	r.mu.Lock()
-	_, seen := r.tasksCreated[taskID]
-	r.tasksCreated[taskID] = struct{}{}
+	j, ok := r.jobs[ownerRef.UID]
+	if !ok {
+		// A Pod whose controller is not a ReplicaSet the fake API server stored: its
+		// controller is a job of its own.
+		j = job{id: taskID, uid: ownerRef.UID}
+	}
+	seen, taskErr := claimID(r.tasksCreated, taskID, ownerRef.UID)
+	_, jobErr := claimID(r.jobsCreated, j.id, j.uid)
 	r.mu.Unlock()
 
+	if err := errors.Join(taskErr, jobErr); err != nil {
+		r.holdErr(fmt.Errorf("pod.Recorder.recordTaskCreation: %w", err))
+		slog.ErrorContext(r.logContext(), "pod.Recorder.recordTaskCreation: the record cannot tell two objects apart", "pod", util.ResourceKeyOf(pod), "error", err)
+	}
 	if seen {
 		r.recordManager.Recreate(taskID, instanceID)
 		return
 	}
-	r.mu.Lock()
-	jobID, ok := r.jobIDs[taskID]
-	r.mu.Unlock()
-	if !ok {
-		// A Pod whose controller is not a ReplicaSet the fake API server stored: its
-		// controller is a job of its own.
-		jobID = taskID
+	r.recordManager.CreateTask(taskID, instanceID, r.taskImmutableOf(pod, j.id))
+}
+
+// claimID marks id as naming the object with this UID in claimed, and reports whether id
+// was already there. It is an error for id to already name another object.
+func claimID(claimed map[string]types.UID, id string, uid types.UID) (seen bool, err error) {
+	prev, seen := claimed[id]
+	if !seen {
+		claimed[id] = uid
+		return false, nil
 	}
-	r.recordManager.CreateTask(taskID, instanceID, r.taskImmutableOf(pod, jobID))
+	if prev != uid {
+		return true, fmt.Errorf("the id %q names two objects, with the UIDs %q and %q: give each one a namespace and name of its own", id, prev, uid)
+	}
+	return true, nil
 }
 
 // taskImmutableOf maps a Pod's spec to the task's immutable state (research.md section
@@ -266,7 +296,7 @@ func (r *Recorder) PodScheduled(pod *corev1.Pod) {
 	)
 	if r.recordManager != nil {
 		if ownerRef := metav1.GetControllerOf(pod); ownerRef != nil {
-			r.recordManager.Bind(string(ownerRef.UID), string(pod.UID), pod.Spec.NodeName, allocated)
+			r.recordManager.Bind(recordID(pod.Namespace, ownerRef.Name), string(pod.UID), pod.Spec.NodeName, allocated)
 		}
 	}
 }
@@ -300,8 +330,8 @@ func (r *Recorder) holdErr(err error) {
 	}
 }
 
-// Err returns the first error PodScheduled, taskImmutableOf or recordCompletion held, if
-// any. cluster.StopCluster checks it once a run ends, so a run that hit an annotation it
+// Err returns the first error PodScheduled, recordTaskCreation, taskImmutableOf or
+// recordCompletion held, if any. cluster.StopCluster checks it once a run ends, so a run that hit an annotation it
 // could not parse, or an allocation that does not hold, fails instead of reporting
 // success with an incomplete record.
 func (r *Recorder) Err() error {
@@ -392,7 +422,7 @@ func (r *Recorder) PodDeleted(pod *corev1.Pod) {
 	)
 	if r.recordManager != nil {
 		if ownerRef := metav1.GetControllerOf(pod); ownerRef != nil {
-			taskID, instanceID := string(ownerRef.UID), string(pod.UID)
+			taskID, instanceID := recordID(pod.Namespace, ownerRef.Name), string(pod.UID)
 			switch kind {
 			case deletionReject:
 				r.recordManager.Reject(taskID, instanceID)
